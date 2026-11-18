@@ -4,25 +4,44 @@
     将 iPhone 的 DCIM 嵌套目录拉平到单一目录，便于导入安卓 / 小米相册。
 
 .DESCRIPTION
-    iPhone stores photos in DCIM\100APPLE, 101APPLE, 102APPLE ... and Android gallery apps
-    turn every folder into one album, so a straight copy leaves you with dozens of
-    meaningless albums such as "100APPLE" and "101APPLE".
+    iPhone exports come in two layouts, and both scatter photos across dozens of
+    subfolders:
+
+      * Legacy DCIM     100APPLE, 101APPLE, 102APPLE ...  (split by file count)
+      * Year-month      201507_a, 201604_a, 202511_b ...  (YYYYMM + batch letter)
+
+    Android gallery apps turn every folder into one album, so a straight copy leaves
+    you with dozens of meaningless albums named "100APPLE" or "202511_b".
 
     This script copies every media file into ONE flat folder, never overwrites an
     existing file, keeps the original file timestamps, and optionally verifies EXIF
     capture dates with ExifTool so the target gallery sorts photos by the real
     shooting date instead of the transfer date.
 
+    The year-month layout carries a bonus: the folder name alone tells you which
+    month a photo belongs to. With -FillDate, files that have no EXIF capture date
+    (screenshots, chat images, app caches) get their date written back from the
+    folder name, so they land in the right month instead of piling up on the
+    transfer day.
+
     Run it with no arguments to get an interactive wizard. Drag and drop is supported.
     不带参数运行时进入交互式向导，可以把文件夹直接拖进窗口。
 
-    iPhone 把照片按数量分散存放在 DCIM\100APPLE、101APPLE、102APPLE… 中，安卓相册会为
-    每个目录生成一个相册分组，直接整目录复制的结果是一堆叫「100APPLE」「101APPLE」的
-    无意义相册。
+    iPhone 导出的目录有两种常见布局，都会把照片摊在几十个子文件夹里：
+
+      * 老式 DCIM    100APPLE、101APPLE、102APPLE…（按文件数量切分）
+      * 年月命名     201507_a、201604_a、202511_b…（年月 + 批次字母）
+
+    安卓相册会为每个目录生成一个相册分组，直接整目录复制的结果是一堆叫「100APPLE」
+    或「202511_b」的无意义相册。
 
     本脚本把所有媒体文件复制到单一目录，绝不覆盖任何已存在文件，保留原始文件时间戳，
     并可调用 ExifTool 校验 EXIF 拍摄时间，确保目标相册按真实拍摄日期排序，而不是按
     传输日期堆在一起。
+
+    年月命名布局还带来一个额外好处：文件夹名本身就说明了照片属于哪个月。加上 -FillDate
+    参数后，没有 EXIF 拍摄时间的文件（截图、聊天图片、App 缓存）会按文件夹名回填日期，
+    从而落在正确的月份里，而不是全部堆在迁移当天。
 
 .PARAMETER Source
     Folder exported from iPhone, e.g. D:\iPhoneRaw  (should contain 100APPLE ...)
@@ -55,6 +74,13 @@
 .PARAMETER NoExif
     Skip the optional ExifTool verification and report generation step.
     跳过可选的 ExifTool 校验与报告生成步骤。
+
+.PARAMETER FillDate
+    Write a capture date into files that have none, taken from the year-month folder
+    name (201507_a -> 2015-07). Only touches files with no EXIF DateTimeOriginal, so
+    real photos are never modified. Requires ExifTool; silently skipped without it.
+    给没有拍摄时间的文件按「所在文件夹的年月」回填日期（201507_a -> 2015-07）。只处理
+    没有 EXIF DateTimeOriginal 的文件，真实照片一个字节都不动。需要 ExifTool，没装则跳过。
 
 .PARAMETER Report
     CSV report path. Defaults to <Destination>\photo-report.csv
@@ -90,8 +116,17 @@
     Unattended run: copy, skip edited copies, drop byte-identical duplicates.
     无人值守运行：复制、跳过编辑版副本、去掉内容完全相同的重复文件。
 
+.EXAMPLE
+    .\Flatten-iPhonePhotos.ps1 D:\iPhoneRaw D:\iPhoneFlat -FillDate -Yes
+
+    Year-month export (201507_a ...). Files with no EXIF capture date get one
+    written from their folder name, so screenshots stop clustering on the
+    transfer day.
+    年月命名的导出目录（201507_a…）。没有 EXIF 拍摄时间的文件会按文件夹名补上日期，
+    截图不会再全挤在迁移当天。
+
 .NOTES
-    Version : 1.2.0
+    Version : 1.3.0
     Author  : neverno
     License : MIT
     Repo    : https://github.com/neverno/iphone-to-android-photos
@@ -122,6 +157,7 @@ param(
     [switch]$Dedupe,
     [switch]$AllExtensions,
     [switch]$NoExif,
+    [switch]$FillDate,
     [string]$Report,
 
     [ValidateSet('auto', 'zh', 'en')]
@@ -336,6 +372,27 @@ function Find-ExifTool {
     return $null
 }
 
+# External tools write warnings to stderr (perl locale notices, for one) and under
+# $ErrorActionPreference = 'Stop' that becomes a terminating error. Run them in a
+# Continue scope with stderr dropped, so stdout stays clean and parseable.
+# 外部工具的 stderr（比如 perl 的 locale 提示）在 Stop 模式下会直接抛终止错误。
+# 这里放到 Continue 作用域里跑并丢掉 stderr，保证 stdout 干净、可解析。
+function Invoke-NativeQuiet {
+    param(
+        [Parameter(Mandatory = $true)][string]$Tool,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Tool @Arguments 2>$null
+        $code = $LASTEXITCODE
+        return [PSCustomObject]@{ Output = $output; ExitCode = $code }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Get-CaptureDateMap {
     param(
         [Parameter(Mandatory = $true)][string]$Folder,
@@ -346,14 +403,18 @@ function Get-CaptureDateMap {
         '-csv', '-FileName', '-DateTimeOriginal', '-MediaCreateDate',
         '-charset', 'filename=utf8', '-r', '-q', '-q', $Folder
     )
-    $raw = & $ExifTool @arguments 2>$null
+    $raw = (Invoke-NativeQuiet -Tool $ExifTool -Arguments $arguments).Output
     if (-not $raw) { return $map }
 
     $rows = $raw | ConvertFrom-Csv
     foreach ($row in $rows) {
         if (-not $row.FileName) { continue }
-        $stamp = $row.DateTimeOriginal
-        if (-not $stamp) { $stamp = $row.MediaCreateDate }
+        # ConvertFrom-Csv drops a column entirely when no row has it, and StrictMode
+        # makes touching a missing property fatal. / 整列都为空时 ConvertFrom-Csv
+        # 不会创建该属性，而 StrictMode 下访问它直接报错。
+        $stamp = ''
+        if ($row.PSObject.Properties['DateTimeOriginal']) { $stamp = $row.DateTimeOriginal }
+        if (-not $stamp -and $row.PSObject.Properties['MediaCreateDate']) { $stamp = $row.MediaCreateDate }
         if (-not $stamp) { continue }
         $stamp = [regex]::Replace($stamp, '^(\d{4}):(\d{2}):(\d{2})', '$1-$2-$3')
         $map[$row.FileName.ToLowerInvariant()] = $stamp
@@ -361,12 +422,224 @@ function Get-CaptureDateMap {
     return $map
 }
 
+# Same data, keyed by full path instead of file name. Needed whenever two folders
+# can hold same-named files, which is exactly the DCIM / year-month case.
+# 同样的数据，但用完整路径做键。当不同文件夹里存在同名文件时必须用它。
+function Get-CapturePathMap {
+    param(
+        [Parameter(Mandatory = $true)][string]$Folder,
+        [Parameter(Mandatory = $true)][string]$ExifTool
+    )
+    $map = @{}
+    $raw = (Invoke-NativeQuiet -Tool $ExifTool -Arguments @('-j', '-FileName', '-DateTimeOriginal', '-MediaCreateDate', '-r', '-q', '-q', $Folder)).Output
+    if (-not $raw) { return $map }
+
+    $text = ($raw -join '')
+    if (-not $text.Trim()) { return $map }
+
+    try {
+        $rows = $text | ConvertFrom-Json
+    } catch {
+        return $map
+    }
+
+    foreach ($row in @($rows)) {
+        if (-not $row.SourceFile) { continue }
+        # StrictMode turns a missing property into a terminating error, and exiftool
+        # omits keys a file does not have. / StrictMode 下访问不存在的属性会报错，
+        # 而 exiftool 对没有的标签直接省略这个键。
+        $stamp = ''
+        if ($row.PSObject.Properties['DateTimeOriginal']) { $stamp = $row.DateTimeOriginal }
+        if (-not $stamp -and $row.PSObject.Properties['MediaCreateDate']) { $stamp = $row.MediaCreateDate }
+        if (-not $stamp) { continue }
+        # exiftool always reports forward slashes, Windows paths use backslashes,
+        # so normalize before using the path as a key.
+        # exiftool 输出的路径固定用正斜杠，而 Windows 路径是反斜杠，做键之前先归一化。
+        $pathKey = $row.SourceFile.Replace('/', '\').ToLowerInvariant()
+        $map[$pathKey] = $stamp
+    }
+    return $map
+}
+
+# ------------------------------------------------------------
+#  Folder-name date parsing / 从文件夹名解析日期
+# ------------------------------------------------------------
+# Handles the layouts seen in iPhone exports:
+#   201507_a / 201507 / 2015-07 / 2015_07     -> month precision
+#   20150712 / 2015-07-12 / 2015_07_12_a      -> day precision
+# Anything else (100APPLE, Camera, Screenshots) returns $null, so no date is
+# invented where none is implied.
+# 支持年月与日月两种精度；100APPLE、Camera 这类名字返回 $null，绝不凭空造日期。
+function Get-DateFromFolderName {
+    param([string]$Name)
+
+    if (-not $Name) { return $null }
+
+    # Full date first, otherwise "2015-07" would match the month pattern and the
+    # day would be lost. / 先匹配完整日期，否则「2015-07-12」会先撞上年月模式而丢掉日。
+    if ($Name -match '^(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)') {
+        $y = [int]$Matches[1]; $m = [int]$Matches[2]; $d = [int]$Matches[3]
+        if ($m -ge 1 -and $m -le 12 -and $d -ge 1 -and $d -le 31 -and $y -ge 1990 -and $y -le 2100) {
+            try { return (New-Object DateTime($y, $m, $d)) } catch { return $null }
+        }
+        return $null
+    }
+
+    if ($Name -match '^(\d{4})[-_.]?(\d{2})(?!\d)') {
+        $y = [int]$Matches[1]; $m = [int]$Matches[2]
+        if ($m -ge 1 -and $m -le 12 -and $y -ge 1990 -and $y -le 2100) {
+            try { return (New-Object DateTime($y, $m, 1)) } catch { return $null }
+        }
+    }
+
+    return $null
+}
+
+# Classify the top-level folders so the wizard can say "42 year-month folders,
+# 201507_a ... 202611_b" instead of listing six arbitrary names.
+# 识别目录布局，让向导能直接说「42 个年月文件夹，201507_a … 202611_b」。
+function Get-SourceLayout {
+    param([string]$Folder)
+
+    $dirs = @(Get-ChildItem -LiteralPath $Folder -Directory -ErrorAction SilentlyContinue)
+    $result = [PSCustomObject]@{
+        Kind       = 'unknown'
+        Dirs       = $dirs
+        MonthDirs  = @()
+        AppleDirs  = @()
+        Dated      = $false
+    }
+    if ($dirs.Count -eq 0) { return $result }
+
+    $monthDirs = @()
+    $appleDirs = @()
+    foreach ($dir in $dirs) {
+        if ($dir.Name -match '^\d{3}APPLE$') { $appleDirs += $dir; continue }
+        if ($null -ne (Get-DateFromFolderName -Name $dir.Name)) { $monthDirs += $dir }
+    }
+
+    $result.MonthDirs = $monthDirs
+    $result.AppleDirs = $appleDirs
+
+    if ($monthDirs.Count -gt 0 -and $monthDirs.Count -ge $appleDirs.Count) {
+        $result.Kind = 'yearmonth'
+        $result.Dated = $true
+    } elseif ($appleDirs.Count -gt 0) {
+        $result.Kind = 'apple'
+    }
+
+    return $result
+}
+
+# Walk up from the file to the nearest folder whose name encodes a date. Covers
+# exports that nest one extra level (202511_a\IMG_0001.JPG vs 202511_a\x\...).
+# 从文件向上找最近的「名字里带日期」的目录，兼容多套一层的情况。
+function Get-NearestFolderDate {
+    param(
+        [Parameter(Mandatory = $true)][System.IO.FileInfo]$File,
+        [int]$MaxLevels = 3
+    )
+    $dir = $File.Directory
+    $level = 0
+    while ($null -ne $dir -and $level -lt $MaxLevels) {
+        $parsed = Get-DateFromFolderName -Name $dir.Name
+        if ($null -ne $parsed) { return $parsed }
+        $dir = $dir.Parent
+        $level++
+    }
+    return $null
+}
+
+# Month precision only. When the file's own modification time falls inside that
+# month it is trusted down to the second; otherwise the day is unknowable, so the
+# file gets the 1st at noon. Everything that lands on the same timestamp is written
+# in one batch, which is what makes this fast: exiftool costs ~0.9 s per launch on
+# Windows, so one launch per distinct date instead of one per file is the whole game.
+# 只有「月」精度：文件自身的修改时间落在该月内就精确到秒采用；否则日不可知，给 1 号中午。
+# 同一时间值的文件合并成一次写入 —— Windows 上 exiftool 每次启动约 0.9 秒，按日期分批
+# 而不是按文件逐个调用，是这套做法能跑得动的关键。
+function Get-InferredStamp {
+    param(
+        [Parameter(Mandatory = $true)][System.IO.FileInfo]$File,
+        [Parameter(Mandatory = $true)][DateTime]$FolderDate
+    )
+
+    $mtime = $File.LastWriteTime
+    if ($mtime.Year -eq $FolderDate.Year -and $mtime.Month -eq $FolderDate.Month) {
+        return [PSCustomObject]@{ Time = $mtime; From = 'mtime' }
+    }
+
+    $firstOfMonth = New-Object DateTime($FolderDate.Year, $FolderDate.Month, 1, 12, 0, 0)
+    return [PSCustomObject]@{ Time = $firstOfMonth; From = 'folder' }
+}
+
+# ------------------------------------------------------------
+#  Backfill capture dates / 回填拍摄时间
+# ------------------------------------------------------------
+# Writes a date into files that carry no EXIF DateTimeOriginal. Two rules matter:
+#
+#   1. Only files that are missing the tag are touched. A real photo keeps its
+#      original capture time to the second.
+#   2. exiftool applies -TAG=value to every file on the command line and the last
+#      one wins (verified: passing different values per file does not work, and
+#      an -@ argfile behaves the same). So files are grouped by their target
+#      timestamp and written one batch per distinct date. Individual launches
+#      would cost ~0.9 s each on Windows, which turns a few thousand screenshots
+#      into a quarter of an hour.
+#
+# 只改缺少 DateTimeOriginal 的文件，原有拍摄时间一秒都不动。exiftool 会把命令行上的
+# -TAG=value 应用到所有文件、最后一个值生效（已实测：给不同文件传不同值不管用，改用
+# argfile 也一样）。所以按目标时间分组，每个日期调用一次。逐个调用在 Windows 上每次
+# 约 0.9 秒，几千张截图要跑十几分钟。
+function Write-CaptureDates {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Targets,   # @{ Path, Stamp }
+        [Parameter(Mandatory = $true)][string]$ExifTool
+    )
+    if ($Targets.Count -eq 0) { return 0 }
+
+    $groups = @{}
+    foreach ($t in $Targets) {
+        if (-not $groups.ContainsKey($t.Stamp)) {
+            $groups[$t.Stamp] = New-Object 'System.Collections.ArrayList'
+        }
+        [void]$groups[$t.Stamp].Add($t.Path)
+    }
+
+    $written = 0
+    $batchSize = 150   # stay clear of the Windows 32K command-line limit
+    try {
+        foreach ($stamp in $groups.Keys) {
+            $paths = @($groups[$stamp])
+            $start = 0
+            while ($start -lt $paths.Count) {
+                $end = [Math]::Min($start + $batchSize - 1, $paths.Count - 1)
+                $chunk = @($paths[$start..$end])
+                # -P keeps the file timestamps we just synchronized; QuickTimeUTC makes
+                # the write symmetric with how phones read video dates back.
+                # -P 保留刚同步好的文件时间；QuickTimeUTC 让视频写入与手机读取一致。
+                $arguments = @(
+                    '-overwrite_original', '-P', '-api', 'QuickTimeUTC',
+                    ('-AllDates=' + $stamp), '-charset', 'filename=utf8'
+                ) + $chunk
+                $result = Invoke-NativeQuiet -Tool $ExifTool -Arguments $arguments
+                if ($result.ExitCode -ne 0) { return -1 }
+                $written += $chunk.Count
+                $start += $batchSize
+            }
+        }
+        return $written
+    } catch {
+        return -1
+    }
+}
+
 # ============================================================
 #  Banner / 标题
 # ============================================================
 if ($script:Interactive) { Clear-Host }
 Write-Host ''
-Write-Host '  iPhone Photos Flattener  v1.2.0' -ForegroundColor White
+Write-Host '  iPhone Photos Flattener  v1.3.0' -ForegroundColor White
 Write-Host ('  ' + (T '把 iPhone 的一堆 DCIM 子文件夹，整理成一个干净的目录' 'Merge scattered iPhone DCIM folders into one clean folder')) -ForegroundColor DarkGray
 Write-Rule '='
 
@@ -379,7 +652,7 @@ if (-not $Source) {
     $wizardMode = $true
     Write-Step (T '[1/3] 源目录 — iPhone 导出的那个文件夹' '[1/3] Source — the folder exported from iPhone')
     Write-Note (T '把文件夹直接拖进这个窗口，路径会自动填入，也可以手动输入后回车。' 'Drag the folder into this window, or type the path and press Enter.')
-    Write-Note (T '要选含有 100APPLE、101APPLE 子文件夹的那一层。' 'Pick the level containing 100APPLE, 101APPLE subfolders.')
+    Write-Note (T '要选含有 100APPLE、101APPLE 或 201507_a、201604_a 这类子文件夹的那一层。' 'Pick the level holding subfolders like 100APPLE / 101APPLE or 201507_a / 201604_a.')
     Write-Host ''
     $Source = Read-FolderPath -PromptText (T '  路径' '  Path')
     if (-not $Source) {
@@ -397,12 +670,34 @@ if (-not $Source) {
 
 # Show what was found, so the user can confirm the right level was picked
 # 展示目录内容，让用户确认层级没选错
-$subDirs = @(Get-ChildItem -LiteralPath $Source -Directory -ErrorAction SilentlyContinue | Select-Object -First 6)
+$layout = Get-SourceLayout -Folder $Source
 Write-Ok (T ('源目录：' + $Source) ('Source: ' + $Source))
 
-if ($subDirs.Count -gt 0) {
-    $previewNames = ($subDirs | ForEach-Object { $_.Name }) -join ', '
-    Write-Note (T ('包含子目录：' + $previewNames) ('Subfolders: ' + $previewNames))
+if ($layout.Kind -eq 'yearmonth') {
+    $names = @($layout.MonthDirs | ForEach-Object { $_.Name })
+    $first = $names[0]
+    $last = $names[$names.Count - 1]
+    $zh = '检测到年月文件夹 ' + $names.Count + ' 个：' + $first + ' … ' + $last
+    $en = 'Found ' + $names.Count + ' year-month folders: ' + $first + ' ... ' + $last
+    Write-Note (T $zh $en)
+    if ($FillDate) {
+        Write-Note (T '文件夹名可用来给缺拍摄时间的文件补日期' 'Folder names can supply a date for files without one')
+    } else {
+        Write-Note (T '加 -FillDate 可以让缺拍摄时间的文件按文件夹名补上日期' 'Add -FillDate to backfill dates from these folder names')
+    }
+} elseif ($layout.Kind -eq 'apple') {
+    $names = @($layout.AppleDirs | ForEach-Object { $_.Name } | Select-Object -First 6)
+    $joined = $names -join ', '
+    $zh = '检测到老式 DCIM 文件夹 ' + $layout.AppleDirs.Count + ' 个：' + $joined
+    $en = 'Found ' + $layout.AppleDirs.Count + ' legacy DCIM folder(s): ' + $joined
+    Write-Note (T $zh $en)
+    if ($FillDate) {
+        Write-Warn (T '这种目录名里没有日期，-FillDate 无从下手，将被忽略' 'These names carry no date, so -FillDate has nothing to work with')
+    }
+} elseif ($layout.Dirs.Count -gt 0) {
+    $names = @($layout.Dirs | ForEach-Object { $_.Name } | Select-Object -First 6)
+    $joined = $names -join ', '
+    Write-Note (T ('包含子目录：' + $joined) ('Subfolders: ' + $joined))
 } else {
     Write-Warn (T '源目录里没有子文件夹，可能选错了层级。' 'No subfolder found, you may have picked the wrong level.')
     if ($wizardMode -and -not $Yes) {
@@ -489,6 +784,24 @@ $plan = New-Object 'System.Collections.ArrayList'
 $skippedDuplicate = 0
 $renamed = 0
 
+# Resolve the folder date once per file up front. Cheap, and it keeps the main
+# planning loop readable.
+# 先给每个文件解析一次所在目录的日期，开销很小，主循环能保持清爽。
+$folderDateMap = @{}
+$datedCount = 0
+foreach ($file in $allFiles) {
+    $folderDate = Get-NearestFolderDate -File $file
+    if ($null -eq $folderDate) { continue }
+    $datedCount++
+    $folderDateMap[$file.FullName.Replace('/', '\').ToLowerInvariant()] = $folderDate
+}
+
+if ($datedCount -gt 0 -and -not $FillDate) {
+    $zh = $datedCount.ToString() + ' 个文件位于年月命名的文件夹里，可用 -FillDate 回填缺失的拍摄时间'
+    $en = $datedCount.ToString() + ' file(s) sit in year-month folders, -FillDate can backfill missing dates'
+    Write-Note (T $zh $en)
+}
+
 foreach ($file in $allFiles) {
     $baseName = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
     $extension = $file.Extension
@@ -496,6 +809,10 @@ foreach ($file in $allFiles) {
     $index = 2
     $isDuplicate = $false
     $suffixAdded = $false
+
+    $slotInfo = $null
+    $fileKey = $file.FullName.Replace('/', '\').ToLowerInvariant()
+    if ($folderDateMap.ContainsKey($fileKey)) { $slotInfo = $folderDateMap[$fileKey] }
 
     while ($true) {
         $key = $targetName.ToLowerInvariant()
@@ -531,10 +848,21 @@ foreach ($file in $allFiles) {
         Hash   = $null
     }
 
+    $inferred = $null
+    $inferredFrom = ''
+    if ($null -ne $slotInfo) {
+        $stamp = Get-InferredStamp -File $file -FolderDate $slotInfo
+        $inferred = $stamp.Time
+        $inferredFrom = $stamp.From
+    }
+
     [void]$plan.Add([PSCustomObject]@{
         SourceFile   = $file
         TargetName   = $targetName
         SourceFolder = $file.Directory.Name
+        FolderDate   = $slotInfo
+        InferredTime = $inferred
+        InferredFrom = $inferredFrom
     })
 }
 
@@ -552,6 +880,9 @@ if ($renamed -gt 0) {
 if ($skippedDuplicate -gt 0) {
     [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '内容重复跳过' 'Duplicates'); Value = $skippedDuplicate.ToString() })
 }
+if ($FillDate -and $datedCount -gt 0) {
+    [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '可补日期的文件' 'Date-fillable'); Value = $datedCount.ToString() })
+}
 
 Write-Card -Heading (T '即将执行' 'Ready to run') -Rows $confirmRows.ToArray()
 
@@ -560,10 +891,54 @@ if ($DryRun) {
     Write-Note (T '预览模式，不会写入任何文件，下面最多列出 15 条' 'Dry run, nothing is written, first 15 entries below')
     $plan | Select-Object -First 15 | ForEach-Object {
         $from = '{0}\{1}' -f $_.SourceFolder, $_.SourceFile.Name
+        $tag = ''
+        if ($null -ne $_.FolderDate) {
+            $tag = '  [' + $_.FolderDate.ToString('yyyy-MM') + ']'
+        }
         if ($from -eq $_.TargetName) {
-            Write-Host ('      ' + $_.TargetName) -ForegroundColor DarkGray
+            Write-Host ('      ' + $_.TargetName + $tag) -ForegroundColor DarkGray
         } else {
-            Write-Host ('      ' + $from + '  ->  ' + $_.TargetName) -ForegroundColor DarkGray
+            Write-Host ('      ' + $from + '  ->  ' + $_.TargetName + $tag) -ForegroundColor DarkGray
+        }
+    }
+    if ($FillDate) {
+        # A dry run should tell the truth about which files would actually change,
+        # so the source folders get scanned for existing capture dates too.
+        # 预览要说实话：只列出真会被改的文件，所以这里也扫一遍源目录里已有的拍摄时间。
+        $dryTool = Find-ExifTool
+        $existingDates = @{}
+        if ($dryTool) { $existingDates = Get-CapturePathMap -Folder $Source -ExifTool $dryTool }
+
+        $candidates = New-Object 'System.Collections.ArrayList'
+        $alreadyHad = 0
+        foreach ($p in $plan) {
+            if ($null -eq $p.InferredTime) { continue }
+            $pathKey = $p.SourceFile.FullName.Replace('/', '\').ToLowerInvariant()
+            if ($existingDates.ContainsKey($pathKey)) { $alreadyHad++; continue }
+            [void]$candidates.Add($p)
+        }
+
+        Write-Host ''
+        if (-not $dryTool) {
+            Write-Warn (T '-FillDate 需要 ExifTool，未找到，正式执行时也会跳过' '-FillDate needs ExifTool, not found, it would be skipped too')
+        } elseif ($candidates.Count -gt 0) {
+            $zh = '将回填 ' + $candidates.Count + ' 个文件的拍摄时间：'
+            $en = 'Would fill a capture date into ' + $candidates.Count + ' file(s):'
+            Write-Note (T $zh $en)
+            $candidates | Select-Object -First 5 | ForEach-Object {
+                $line = '      ' + $_.TargetName + '  ->  ' + $_.InferredTime.ToString('yyyy-MM-dd HH:mm:ss')
+                Write-Host $line -ForegroundColor DarkGray
+            }
+            if ($candidates.Count -gt 5) {
+                Write-Host ('      ' + (T ('…另有 ' + ($candidates.Count - 5) + ' 个') ('...and ' + ($candidates.Count - 5) + ' more'))) -ForegroundColor DarkGray
+            }
+        } else {
+            Write-Note (T '所有文件都已有拍摄时间，无需回填' 'Every file already has a capture date, nothing to fill')
+        }
+        if ($alreadyHad -gt 0) {
+            $zh = '另有 ' + $alreadyHad + ' 个文件自带拍摄时间，原样保留'
+            $en = $alreadyHad.ToString() + ' file(s) already carry a capture date and stay untouched'
+            Write-Note (T $zh $en)
         }
     }
     Write-Host ''
@@ -629,21 +1004,69 @@ if ($script:Interactive) { Write-Host '' }
 $stopwatch.Stop()
 
 # ============================================================
-#  6. Optional EXIF verification / 可选的 EXIF 校验
+#  6. Optional EXIF verification and date backfill / EXIF 校验与日期回填
 # ============================================================
 $exifTool = $null
 $captureMap = @{}
 $noExifCount = -1
+$filledCount = 0
+$fillFailed = $false
+$filledSources = @{}
 
-if (-not $NoExif) {
+if ((-not $NoExif) -or $FillDate) {
     $exifTool = Find-ExifTool
-    if ($exifTool) {
+}
+
+if ($exifTool) {
+    Write-Host ''
+    Write-Note (T '检查拍摄时间…' 'Checking capture dates...')
+    $captureMap = Get-CaptureDateMap -Folder $dstPath -ExifTool $exifTool
+    $noExifCount = 0
+    foreach ($item in $plan) {
+        if (-not $captureMap.ContainsKey($item.TargetName.ToLowerInvariant())) { $noExifCount++ }
+    }
+}
+
+if ($FillDate) {
+    if (-not $exifTool) {
         Write-Host ''
-        Write-Note (T '检查拍摄时间…' 'Checking capture dates...')
-        $captureMap = Get-CaptureDateMap -Folder $dstPath -ExifTool $exifTool
-        $noExifCount = 0
+        Write-Warn (T '-FillDate 需要 ExifTool，未找到，已跳过回填' '-FillDate needs ExifTool, not found, backfill skipped')
+    } else {
+        $fillTargets = New-Object 'System.Collections.ArrayList'
         foreach ($item in $plan) {
-            if (-not $captureMap.ContainsKey($item.TargetName.ToLowerInvariant())) { $noExifCount++ }
+            if ($null -eq $item.InferredTime) { continue }
+            $nameKey = $item.TargetName.ToLowerInvariant()
+            # A file that already carries a capture date is never rewritten
+            # 本来就有拍摄时间的文件一个都不改
+            if ($captureMap.ContainsKey($nameKey)) { continue }
+
+            $targetPath = Join-Path -Path $dstPath -ChildPath $item.TargetName
+            if (-not (Test-Path -LiteralPath $targetPath)) { continue }
+
+            [void]$fillTargets.Add([PSCustomObject]@{
+                Path  = $targetPath
+                Stamp = $item.InferredTime.ToString('yyyy:MM:dd HH:mm:ss')
+                Name  = $item.TargetName
+                From  = $item.InferredFrom
+            })
+        }
+
+        if ($fillTargets.Count -gt 0) {
+            Write-Note (T ('按文件夹名回填 ' + $fillTargets.Count + ' 个文件的拍摄时间…') ('Backfilling capture dates from folder names for ' + $fillTargets.Count + ' file(s)...'))
+            $written = Write-CaptureDates -Targets $fillTargets.ToArray() -ExifTool $exifTool
+            if ($written -lt 0) {
+                $fillFailed = $true
+                Write-Warn (T '回填失败，建议把 ExifTool 更新到 12.x 以上再试' 'Backfill failed, try a newer ExifTool (12.x+)')
+            } else {
+                $filledCount = $written
+                if ($noExifCount -ge 0) { $noExifCount -= $written }
+                if ($noExifCount -lt 0) { $noExifCount = 0 }
+                foreach ($t in $fillTargets) {
+                    $nameKey = $t.Name.ToLowerInvariant()
+                    $captureMap[$nameKey] = [regex]::Replace($t.Stamp, '^(\d{4}):(\d{2}):(\d{2})', '$1-$2-$3')
+                    $filledSources[$nameKey] = $t.From
+                }
+            }
         }
     }
 }
@@ -657,19 +1080,30 @@ $reportWritten = $false
 
 if (-not $NoExif -and $plan.Count -gt 0) {
     $rows = foreach ($item in $plan) {
-        $key = $item.TargetName.ToLowerInvariant()
+        $rowKey = $item.TargetName.ToLowerInvariant()
         $capture = ''
-        if ($captureMap.ContainsKey($key)) { $capture = $captureMap[$key] }
+        if ($captureMap.ContainsKey($rowKey)) { $capture = $captureMap[$rowKey] }
 
         $hasExif = 'N'
         if ($capture) { $hasExif = 'Y' }
+
+        $folderDate = ''
+        if ($null -ne $item.FolderDate) { $folderDate = $item.FolderDate.ToString('yyyy-MM') }
+
+        $filledFrom = ''
+        if ($capture) {
+            if ($filledSources.ContainsKey($rowKey)) { $filledFrom = $filledSources[$rowKey] }
+            else { $filledFrom = 'exif' }
+        }
 
         [PSCustomObject]@{
             TargetName   = $item.TargetName
             SourceName   = $item.SourceFile.Name
             SourceFolder = $item.SourceFolder
+            FolderDate   = $folderDate
             CaptureTime  = $capture
             HasExif      = $hasExif
+            DateSource   = $filledFrom
             SizeMB       = [math]::Round($item.SourceFile.Length / 1MB, 2)
             FileTime     = $item.SourceFile.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
             SourcePath   = $item.SourceFile.FullName
@@ -699,6 +1133,9 @@ if ($skippedEdited -gt 0) {
 if ($skippedDuplicate -gt 0) {
     [void]$resultRows.Add([PSCustomObject]@{ Label = (T '重复跳过' 'Skipped (duplicate)'); Value = $skippedDuplicate.ToString() })
 }
+if ($filledCount -gt 0) {
+    [void]$resultRows.Add([PSCustomObject]@{ Label = (T '已回填日期' 'Date filled'); Value = $filledCount.ToString(); Color = 'Green' })
+}
 if ($noExifCount -ge 0) {
     $color = $null
     if ($noExifCount -gt 0) { $color = 'Yellow' }
@@ -706,6 +1143,9 @@ if ($noExifCount -ge 0) {
 }
 if ($failed -gt 0) {
     [void]$resultRows.Add([PSCustomObject]@{ Label = (T '失败' 'Failed'); Value = $failed.ToString(); Color = 'Red' })
+}
+if ($fillFailed) {
+    [void]$resultRows.Add([PSCustomObject]@{ Label = (T '回填失败' 'Backfill failed'); Value = '!'; Color = 'Red' })
 }
 [void]$resultRows.Add([PSCustomObject]@{ Label = (T '耗时（秒）' 'Elapsed (s)'); Value = ([math]::Round($stopwatch.Elapsed.TotalSeconds, 1)).ToString() })
 
@@ -728,10 +1168,17 @@ if ($reportWritten) {
 if ($noExifCount -gt 0) {
     Write-Host ''
     Write-Warn (T ($noExifCount.ToString() + ' 个文件没有拍摄时间，比如截图、聊天图片、App 缓存') ($noExifCount.ToString() + ' file(s) have no capture date (screenshots, chat images)'))
-    Write-Note (T '这些在手机相册里会按文件时间排，可能堆在迁移当天，属正常现象' 'These fall back to file time on the phone and may cluster on the transfer day')
+    if ($FillDate) {
+        Write-Note (T '这些文件没有可用的日期线索，只能用报表里的 SourcePath 手工补' 'These files carry no usable date clue, use SourcePath in the report to fix them by hand')
+    } else {
+        Write-Note (T '这些在手机相册里会按文件时间排，可能堆在迁移当天' 'These fall back to file time on the phone and may cluster on the transfer day')
+        if ($layout.Kind -eq 'yearmonth') {
+            Write-Note (T '目录名里带年月，重新运行并加上 -FillDate 可以自动补上' 'Your folders carry year-month names, re-run with -FillDate to fill these automatically')
+        }
+    }
 }
 
-if (-not $exifTool -and -not $NoExif) {
+if (-not $exifTool -and ((-not $NoExif) -or $FillDate)) {
     Write-Host ''
     Write-Note (T '未安装 ExifTool，已跳过拍摄时间校验，不影响复制结果' 'ExifTool not found, capture-date check skipped, copy is unaffected')
     Write-Note (T '需要的话从 exiftool.org 下载 exiftool.exe 放到本脚本同一目录' 'Get exiftool.exe from exiftool.org and put it next to this script')

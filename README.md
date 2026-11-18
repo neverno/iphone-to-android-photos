@@ -10,29 +10,37 @@ Flatten the scattered DCIM folders exported from an iPhone into one clean folder
 
 [简体中文](#简体中文)
 
-Merge the dozens of `DCIM\100APPLE`, `101APPLE`, `102APPLE` … folders that an iPhone exports into **one flat folder**, without overwriting a single file and without losing the capture time that Android galleries sort by.
+Merge the dozens of folders an iPhone export scatters photos across — `DCIM\100APPLE`, `101APPLE` … in the legacy layout, or `201507_a`, `201604_a` … in the year-month one — into **one flat folder**, without overwriting a single file and without losing the capture time that Android galleries sort by.
 
 > **Why this tool exists**
 >
-> Copying the iPhone folder straight into an Android phone does not fail loudly — it fails quietly. You end up with forty meaningless albums named `100APPLE`, and when a filename repeats (iPhone restarts numbering after `IMG_9999`) one photo silently replaces another. Nothing warns you. You only find out months later, when a specific photo is missing.
+> Copying the iPhone folder straight into an Android phone does not fail loudly — it fails quietly. You end up with forty meaningless albums named `100APPLE` or `202511_b`, and when a filename repeats (iPhone restarts numbering after `IMG_9999`) one photo silently replaces another. Nothing warns you. You only find out months later, when a specific photo is missing.
 
 ### The problem it solves
 
-When you export photos from an iPhone over USB, DCIM is not organised by date. It is organised by **file count** — roughly one thousand files per numbered folder:
+iPhone exports are never organised by date in a way a gallery can use. Two layouts show up in practice, and both scatter a library across dozens of folders:
 
 ```
-DCIM/
+DCIM/                          legacy: split by file count
 ├── 100APPLE/     ~1000 files, may mix 2019 and 2024 photos
 ├── 101APPLE/
 ├── 102APPLE/
 └── ...           tens of folders for a large library
+
+Export/                        year-month: split by month
+├── 201507_a/
+├── 201604_a/
+├── 202511_b/     the trailing letter is just a batch suffix
+└── ...           one or two folders per month, ~130 for a decade
 ```
 
-Android gallery apps treat **every folder as an album**. Copy that structure over and the Photos tab looks fine, but the Albums tab fills up with `100APPLE`, `101APPLE`, `102APPLE` … — groups that mean nothing, are painful to delete, and make finding anything harder than before.
+Android gallery apps treat **every folder as an album**. Copy that structure over and the Photos tab looks fine, but the Albums tab fills up with `100APPLE`, `101APPLE` … or `201507_a`, `202511_b` … — groups that mean nothing, are painful to delete, and make finding anything harder than before.
 
 There is a second, quieter problem. iPhone filenames run `IMG_0001` to `IMG_9999` and then **wrap around**. A library of a few tens of thousands of photos is guaranteed to contain duplicate names. Explorer asks whether to replace; pick the wrong answer and that photo is gone.
 
 This tool flattens everything into one folder, resolves every name clash by appending a suffix instead of overwriting, and carries the original timestamps across.
+
+The year-month layout has one real advantage, though: **the folder name is a date.** Files that carry no capture time of their own — screenshots, images saved out of chat apps, app caches — can get one written back from the folder they came from, so they land in the right month instead of piling up on the day you migrated. That is what `-FillDate` does, and it only works on this layout.
 
 ### Why not just copy the folder in Explorer
 
@@ -61,15 +69,33 @@ Two consequences follow:
 
 The third row also explains something no tool can fix: Android's "creation time" in file details is `date_added` from the media store, recorded when the file first appeared **on that device**. It cannot be backdated, by this tool or any other. It is also not used for sorting, so it does not matter.
 
+### Backfilling dates from folder names
+
+`-FillDate` covers the one case nothing else can: a file with no `DateTimeOriginal` at all. The year-month layout hands you a month, so that month gets written into the file.
+
+| What the file offers | What gets written |
+|---|---|
+| Already has `DateTimeOriginal` | Nothing. Untouched, down to the second. |
+| mtime falls inside the folder's month | mtime as-is — at that point it is trustworthy |
+| mtime is outside it, or was reset by a transfer | the 1st of that month, 12:00 |
+| Folder name carries no date (`100APPLE`) | Nothing. Flagged in the CSV for manual repair. |
+
+Two details worth knowing:
+
+- **exiftool applies `-TAG=value` to every file on the command line, and the last value wins.** Passing a different date per file does not work — it silently writes the same date to all of them. An `-@` argfile behaves identically. This was verified before the code was written, which is why files are grouped by their target timestamp and written one batch per distinct date. Launching exiftool once per file costs ~0.9 s each on Windows, turning a few thousand screenshots into a quarter of an hour.
+- **Month precision is the honest limit.** The folder says `201507`; it does not say the 12th. When the file's own mtime lands inside that month it is used as-is, so most real photos keep their exact second. Only the files whose mtime is useless collapse onto the 1st at noon.
+
 ### Workflow
 
 ```
-[1/3] Source          Pick the exported folder, subfolders listed back for confirmation
+[1/3] Source          Pick the exported folder, layout detected and reported back
+                      ("Found 42 year-month folders: 201507_a ... 202611_b")
 [2/3] Destination     Defaults to <source parent>\iPhoneFlat, press Enter to accept
 [3/3] Scan and plan   Filter junk, skip edited copies, resolve name clashes, dedupe
       Confirm         Card view of what is about to happen
       Transfer        Copy with all three timestamps carried across
       Verify          Optional ExifTool pass, flags files with no capture date
+      Backfill        With -FillDate, write folder-name dates into files lacking one
       Report          photo-report.csv, filter HasExif = N to find the problem photos
 ```
 
@@ -142,6 +168,7 @@ Only source is tracked; `*.exe` is generated by `build.ps1` and stays out of the
 | `-Dedupe` | Drop byte-identical duplicates (SHA256). Slower on large sets. |
 | `-AllExtensions` | Copy every non-hidden file, not just known media types. |
 | `-NoExif` | Skip the ExifTool verification and the CSV report. |
+| `-FillDate` | Write a capture date into files that have none, taken from the year-month folder name. Requires ExifTool; skipped without it. |
 | `-Report <path>` | CSV report path. Defaults to `<destination>\photo-report.csv`. |
 | `-Lang auto\|zh\|en` | UI language. `auto` follows the system locale. |
 | `-Yes` | Skip the confirmation prompt, for automation. |
@@ -152,7 +179,7 @@ Interactive keywords stay ASCII in both languages: `Y` / `n` for confirmations, 
 ### Known limitations
 
 - **`date_added` cannot be preserved.** Android records it when the file lands on the device. Nothing can backdate it, and nothing needs to — sorting does not use it.
-- **Photos without EXIF cannot be repaired automatically.** Screenshots, chat images and app-cache images carry no capture time at all. They will cluster on the transfer date in the gallery. The CSV report lists them (`HasExif = N`); filling in a plausible date is a manual decision, not something a script can infer.
+- **Photos without EXIF only get month precision.** Screenshots, chat images and app-cache images carry no capture time at all, so they cluster on the transfer date. On a year-month export, `-FillDate` writes that folder's month into them — enough to put them in the right place on the timeline, but not enough to say which day. On a legacy `100APPLE` export there is no date to recover from at all; the CSV report (`HasExif = N`) is everything you get, and assigning dates is a manual decision.
 - **Live Photos lose their motion.** Xiaomi's "dynamic photo" is a different format. The paired `.MOV` arrives as a separate video and shows up as a duplicate in the gallery. Use `-SkipEdited`-style filtering or delete the `.MOV` files by hand if that bothers you.
 - **HEIC is passed through untouched.** Xiaomi and HyperOS read HEIC natively. Do not pre-convert to JPG; if you must, carry the metadata over with `exiftool -tagsfromfile`, otherwise the dates go with it.
 - **Time zone offsets.** iPhone records an offset alongside the capture time. If the gallery shows times shifted by a few hours, that is the offset being reinterpreted — dates stay correct, so sorting is unaffected.
@@ -166,6 +193,7 @@ Interactive keywords stay ASCII in both languages: `Y` / `n` for confirmations, 
 This tool **copies** files by default and does not modify the source in any way. The destructive paths are opt-in:
 
 - `-Move` empties the source folder after a successful transfer. Try `-DryRun` first.
+- `-FillDate` is the only switch that writes inside the files, and it writes into the **copies in the destination folder** — never the source. It only touches files that have no capture date, so a real photo is never altered.
 - Never transfer these files with WeChat or QQ afterwards — re-encoding destroys the capture dates this tool worked to preserve.
 - Verify a handful of old photos in the phone's timeline before deleting anything from the computer.
 
@@ -177,29 +205,37 @@ This tool **copies** files by default and does not modify the source in any way.
 
 [English](#english)
 
-把 iPhone 导出的几十个 `DCIM\100APPLE`、`101APPLE`、`102APPLE` … 拼成**一个干净的目录**，不覆盖任何一个文件，也不丢失安卓相册赖以排序的拍摄时间。
+把 iPhone 导出时摊在几十个子文件夹里的照片，拼成**一个干净的目录**，不覆盖任何一个文件，也不丢失安卓相册赖以排序的拍摄时间。这些子文件夹有两种布局：老式的 `DCIM\100APPLE`、`101APPLE` …，以及年月命名的 `201507_a`、`201604_a` …
 
 > **为什么需要这个工具**
 >
-> 把 iPhone 的文件夹直接拷进安卓手机，不会报错，只会悄悄出错。你会得到四十个叫 `100APPLE` 的无意义相册；当文件名重复时（iPhone 的编号在 `IMG_9999` 之后会绕回），一张照片会静默覆盖另一张。整个过程没有任何提示，等你几个月后想找某张照片，才发现它已经不在了。
+> 把 iPhone 的文件夹直接拷进安卓手机，不会报错，只会悄悄出错。你会得到四十个叫 `100APPLE` 或 `202511_b` 的无意义相册；当文件名重复时（iPhone 的编号在 `IMG_9999` 之后会绕回），一张照片会静默覆盖另一张。整个过程没有任何提示，等你几个月后想找某张照片，才发现它已经不在了。
 
 ### 解决什么问题
 
-用数据线从 iPhone 导出照片时，DCIM 不是按日期组织的，而是按**文件数量**切分的，每个编号文件夹大约一千个文件：
+iPhone 导出的目录从来不按相册能用的方式组织日期。实际能见到两种布局，都会把图库摊在几十个文件夹里：
 
 ```
-DCIM/
+DCIM/                          老式：按文件数量切分
 ├── 100APPLE/    约 1000 个文件，可能混着 2019 和 2024 的照片
 ├── 101APPLE/
 ├── 102APPLE/
 └── ...          图库大一点就是几十个这种文件夹
+
+Export/                        年月：按月份切分
+├── 201507_a/
+├── 201604_a/
+├── 202511_b/    末尾的字母只是批次后缀
+└── ...          每个月一到两个文件夹，十年下来约 130 个
 ```
 
-安卓相册把**每一个文件夹都当成一个相册**。原样拷过去，「照片」页看着正常，但切到「相册」页会冒出 `100APPLE`、`101APPLE`、`102APPLE`…… 这些分组毫无意义，删起来麻烦，找照片反而更难。
+安卓相册把**每一个文件夹都当成一个相册**。原样拷过去，「照片」页看着正常，但切到「相册」页会冒出 `100APPLE`、`101APPLE`…… 或者 `201507_a`、`202511_b`…… 这些分组毫无意义，删起来麻烦，找照片反而更难。
 
 还有第二个更隐蔽的问题。iPhone 的文件名从 `IMG_0001` 排到 `IMG_9999`，然后**从头绕回**。几万张的照片库必然出现重名。资源管理器会问你要不要替换，选错一次，那张照片就没了。
 
 本工具把所有文件拉平到一个目录，重名一律加后缀而绝不覆盖，并把原始时间戳原样带过去。
+
+不过年月布局有个实实在在的好处：**文件夹名本身就是一个日期**。那些自己不带拍摄时间的文件 —— 截图、聊天软件里存的图、App 缓存 —— 可以从它所在的文件夹把日期补回去，于是它们落在正确的月份，而不是全挤在迁移当天。这就是 `-FillDate` 干的事，而且只在这种布局下有效。
 
 ### 为什么不能直接在资源管理器里手工拷
 
@@ -228,15 +264,33 @@ DCIM/
 
 表格第三行还解释了一件任何工具都做不到的事：安卓文件详情里的「创建时间」是媒体库的 `date_added`，记录的是文件**第一次出现在这台设备上**的时刻。它不能往回改，本工具不行，别的工具也不行。它也不参与排序，所以不必纠结。
 
+### 按文件夹名回填日期
+
+`-FillDate` 专门处理唯一一类自己救不了的文件：身上完全没有 `DateTimeOriginal` 的。年月布局会给出一个月份，这个月份就被写进文件里。
+
+| 文件自己提供了什么 | 写入什么 |
+|---|---|
+| 本来就有 `DateTimeOriginal` | 什么都不写，一秒都不动 |
+| mtime 落在文件夹对应的月份内 | 直接采用 mtime —— 在这个前提下它是可信的 |
+| mtime 不在该月内，或已被传输重置 | 该月 1 号 12:00 |
+| 文件夹名里没有日期（`100APPLE`） | 不写。在 CSV 里标出来，由你手工补 |
+
+两个值得知道的细节：
+
+- **exiftool 会把命令行上的 `-TAG=value` 应用到所有文件，最后一个值生效。** 给不同文件传不同日期是行不通的，它会静默地把所有文件写成同一个日期；改用 `-@` argfile 结果一模一样。这是写代码之前实测确认的，所以实现上按目标时间分组、每个日期调用一次。逐个文件调用在 Windows 上每次约 0.9 秒，几千张截图要跑十几分钟。
+- **月精度是诚实的上限。** 文件夹只说了 `201507`，没说 12 号。当文件自己的 mtime 落在这个月内，就原样采用，所以大多数真实照片能保住精确到秒的时间；只有 mtime 已经不可用的那些，才会塌缩到 1 号中午。
+
 ### 工作流程
 
 ```
-[1/3] 源目录       选导出的那一层，脚本会把子目录列出来让你确认
+[1/3] 源目录       选导出的那一层，脚本会识别布局并报出来
+                   （「检测到年月文件夹 42 个：201507_a … 202611_b」）
 [2/3] 输出目录     默认同级的 iPhoneFlat，回车接受
 [3/3] 扫描与计划   过滤垃圾文件、跳过编辑版、处理重名、去重
       确认         卡片式展示即将发生什么
       传输         复制并同步三个时间属性
       校验         可选的 ExifTool 扫描，标出没有拍摄时间的文件
+      回填         加 -FillDate 时，把文件夹名里的日期写进缺日期的文件
       报表         photo-report.csv，按 HasExif 筛 N 就是需要手工补时间的图
 ```
 
@@ -309,6 +363,7 @@ LICENSE
 | `-Dedupe` | 丢弃字节级完全相同的重复文件（SHA256），大库较慢。 |
 | `-AllExtensions` | 不按扩展名过滤，复制所有非隐藏文件。 |
 | `-NoExif` | 跳过 ExifTool 校验和 CSV 报表。 |
+| `-FillDate` | 给没有拍摄时间的文件按所在文件夹的年月写入日期。需要 ExifTool，没装则跳过。 |
 | `-Report <路径>` | CSV 报表路径，默认「输出目录\photo-report.csv」。 |
 | `-Lang auto\|zh\|en` | 界面语言，`auto` 跟随系统。 |
 | `-Yes` | 跳过确认提示，便于自动化。 |
@@ -319,7 +374,7 @@ LICENSE
 ### 已知限制
 
 - **`date_added` 无法保留。** 安卓在文件落到设备上的那一刻记录它，任何工具都改不了，也不需要改，因为排序不看它。
-- **没有 EXIF 的照片无法自动修复。** 截图、聊天图片、App 缓存图片压根没有拍摄时间，它们会在相册里堆在传输当天。CSV 报表会把它们列出来（`HasExif = N`），补一个合理的日期是人工判断，脚本推不出来。
+- **没有 EXIF 的照片只能补到「月」。** 截图、聊天图片、App 缓存图片压根没有拍摄时间，它们会在相册里堆在传输当天。年月布局下 `-FillDate` 会把文件夹的月份写进去，足以让它们回到时间轴上正确的位置，但说不出具体是哪一天。老式 `100APPLE` 布局里根本没有日期可挖，只有 CSV 报表（`HasExif = N`）能告诉你哪些需要补，补什么值属于人工判断。
 - **实况照片（Live Photo）会丢掉动效。** 小米的「动态照片」是另一套格式。配对的 `.MOV` 会作为独立视频出现，在相册里看起来像重复项，嫌乱可以手工删掉。
 - **HEIC 原样通过。** 小米 / HyperOS 原生支持 HEIC，不要提前转 JPG；非要转就记得用 `exiftool -tagsfromfile` 把元数据带过去，否则日期跟着一起丢。
 - **时区偏移。** iPhone 会在拍摄时间旁记录时区偏移。如果相册里显示的小时数差了几个，那是偏移被重新解释，日期本身是对的，排序不受影响。
@@ -333,6 +388,7 @@ LICENSE
 本工具默认是**复制**，不会以任何方式修改源目录。有破坏性的路径都需要显式开启：
 
 - `-Move` 会在传输成功后清空源目录，先用 `-DryRun` 看一眼。
+- `-FillDate` 是唯一会往文件内部写东西的开关，而且它写的是**输出目录里的副本**，源文件不动。它只碰没有拍摄时间的文件，真实照片一个字节都不会被改。
 - 传完之后**不要**再用微信或 QQ 发送这些文件，重新编码会让本工具好不容易保住的拍摄时间归零。
 - 从电脑上删除任何东西之前，先在手机时间轴上核对几张老照片的位置。
 

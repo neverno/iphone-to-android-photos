@@ -19,9 +19,9 @@
     只会让人习惯性点「是」。
 
 .PARAMETER Version
-    Version stamped into the exe. Defaults to 1.2.0
+    Version stamped into the exe. Defaults to 1.3.0
 
-    写入 exe 的版本号，默认 1.2.0。
+    写入 exe 的版本号，默认 1.3.0。
 
 .PARAMETER OutputPath
     Where to write the exe. Defaults to .\Flatten-iPhonePhotos.exe
@@ -48,7 +48,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '1.2.0',
+    [string]$Version = '1.3.0',
     [string]$OutputPath,
     [string]$IconPath,
     [switch]$Force
@@ -112,7 +112,7 @@ if ((Test-Path -LiteralPath $exePath) -and -not $Force) {
 
 $parsedVersion = $null
 if (-not [System.Version]::TryParse($Version, [ref]$parsedVersion)) {
-    Fail ('Invalid -Version: ' + $Version + ' (expected something like 1.2.0)')
+    Fail ('Invalid -Version: ' + $Version + ' (expected something like 1.3.0)')
 }
 
 $iconFull = ''
