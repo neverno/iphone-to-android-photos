@@ -183,6 +183,7 @@ Interactive keywords stay ASCII in both languages: `Y` / `n` for confirmations, 
 - **Live Photos lose their motion.** Xiaomi's "dynamic photo" is a different format. The paired `.MOV` arrives as a separate video and shows up as a duplicate in the gallery. Use `-SkipEdited`-style filtering or delete the `.MOV` files by hand if that bothers you.
 - **HEIC is passed through untouched.** Xiaomi and HyperOS read HEIC natively. Do not pre-convert to JPG; if you must, carry the metadata over with `exiftool -tagsfromfile`, otherwise the dates go with it.
 - **Time zone offsets.** iPhone records an offset alongside the capture time. If the gallery shows times shifted by a few hours, that is the offset being reinterpreted — dates stay correct, so sorting is unaffected.
+- **An iPhone has no drive letter.** A plugged-in iPhone shows up as a portable device (WPD/MTP) under `This PC`, not as `E:` or similar. That namespace is served by the shell rather than the file system, so `Apple iPhone\Internal Storage` is not a valid `-Source` — the script will report it as a missing folder. Drag `Internal Storage` out to a local disk first and point the script at that drop, then copy the result to the phone. MTP is also slow: expect minutes per few GB.
 - **MTP resets mtime on the way into the phone.** Copying to the device via USB rewrites the file modification time. EXIF is untouched, so sorting still works; do not bother pre-fixing mtime for the phone.
 - **Only known media extensions are processed by default.** RAW variants outside the built-in list need `-AllExtensions`.
 - **CJK column alignment.** Widths are computed assuming two terminal columns per CJK glyph. Rare fonts render them at a slightly different width, which can shift the number column by one character. Cosmetic only.
@@ -378,6 +379,7 @@ LICENSE
 - **实况照片（Live Photo）会丢掉动效。** 小米的「动态照片」是另一套格式。配对的 `.MOV` 会作为独立视频出现，在相册里看起来像重复项，嫌乱可以手工删掉。
 - **HEIC 原样通过。** 小米 / HyperOS 原生支持 HEIC，不要提前转 JPG；非要转就记得用 `exiftool -tagsfromfile` 把元数据带过去，否则日期跟着一起丢。
 - **时区偏移。** iPhone 会在拍摄时间旁记录时区偏移。如果相册里显示的小时数差了几个，那是偏移被重新解释，日期本身是对的，排序不受影响。
+- **iPhone 没有盘符。** 手机插上电脑后是「便携设备」（WPD/MTP），出现在「此电脑」下面，而不是 `E:` 这种盘符。这个命名空间由外壳提供，文件系统看不见，所以 `Apple iPhone\Internal Storage` 不能直接当 `-Source`，脚本只会报「路径不存在」。先在资源管理器里把 `Internal Storage` 整个拖到本地硬盘，脚本指向这份落地副本，处理完再拷进手机。MTP 还慢，几个 GB 就要等好几分钟。
 - **MTP 传输会重置 mtime。** 通过 USB 拷进手机时文件修改时间会被改写。EXIF 没动，排序照样正确，所以不必为传手机而预先修 mtime。
 - **默认只处理已知的媒体扩展名。** 列表之外的 RAW 变体需要加 `-AllExtensions`。
 - **中日韩字符的对齐。** 宽度按每个 CJK 字符占两列计算。少数终端字体渲染宽度略有差异，数值列可能偏一格。纯属观感问题。
