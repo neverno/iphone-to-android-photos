@@ -607,6 +607,7 @@ function Write-CaptureDates {
     }
 
     $written = 0
+    $unwritable = 0
     $batchSize = 150   # stay clear of the Windows 32K command-line limit
     try {
         foreach ($stamp in $groups.Keys) {
@@ -623,10 +624,33 @@ function Write-CaptureDates {
                     ('-AllDates=' + $stamp), '-charset', 'filename=utf8'
                 ) + $chunk
                 $result = Invoke-NativeQuiet -Tool $ExifTool -Arguments $arguments
-                if ($result.ExitCode -ne 0) { return -1 }
-                $written += $chunk.Count
+                # exiftool exits 1 when a batch mixed in something it cannot write —
+                # a .MP4 whose bytes are not really an MP4, a half-finished download.
+                # The healthy files in that same batch are still updated, so treating
+                # any non-zero code as fatal throws away thousands of good writes over
+                # one bad file. Only 2 and above mean exiftool itself could not run.
+                # exiftool 退出码 1 表示这批里混了写不进去的文件（扩展名是 .MP4 但字节
+                # 不是 MP4、下载残片）。同批的好文件照样写成功了，所以只要有非 0 就整体
+                # 判失败，会因为一个坏文件丢掉几千次有效写入。只有 >= 2 才是 exiftool
+                # 自己跑不起来。
+                if ($result.ExitCode -gt 1) { return -1 }
+
+                $updatedThisBatch = 0
+                $sawSummary = $false
+                foreach ($line in @($result.Output)) {
+                    if ($line -match '(\d+) image files? updated') {
+                        $updatedThisBatch += [int]$Matches[1]
+                        $sawSummary = $true
+                    }
+                }
+                if (-not $sawSummary) { $updatedThisBatch = $chunk.Count }
+                $written += $updatedThisBatch
+                $unwritable += ($chunk.Count - $updatedThisBatch)
                 $start += $batchSize
             }
+        }
+        if ($unwritable -gt 0) {
+            Write-Warn (T ('有 ' + $unwritable + ' 个文件写不进日期（文件损坏或格式不支持），已跳过，其余不受影响') ($unwritable.ToString() + ' file(s) could not take a date (corrupt or unsupported container), skipped; the rest are unaffected'))
         }
         return $written
     } catch {
