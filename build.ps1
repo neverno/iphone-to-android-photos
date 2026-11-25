@@ -57,13 +57,40 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
+# --- Exit handling / 退出处理 --------------------------------------------
+# Same shape as Clean-HyperVOrphans.ps1, on purpose: the pause is just the
+# pause. No guessing whether the host is interactive, no exit codes, every exit
+# point calls Wait-Exit and returns.
+# 与 Clean-HyperVOrphans.ps1 保持一致：暂停就是暂停。不去猜宿主是否交互，
+# 也不用退出码，每个退出点都是 Wait-Exit 然后 return。
+function Wait-Exit {
+    param([string]$Message = '')
+    if (-not $Message) { $Message = '按任意键退出... / Press any key to exit...' }
+    Write-Host "`n  $Message" -ForegroundColor Yellow
+    try {
+        $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+    } catch {
+        $null = Read-Host
+    }
+}
+
+# 没有这段，未捕获的异常会就地杀掉脚本并把窗口关掉，报错根本看不到。
+# 用 break 而不是 exit：trap 是语句级结构，break 才是从里面停止执行的方式。
+trap {
+    Write-Host ''
+    Write-Host ('  脚本出错 / Script error: ' + $_) -ForegroundColor Red
+    Wait-Exit
+    break
+}
+
+
+
 $root = $PSScriptRoot
 $sourceFile = Join-Path $root 'Flatten-iPhonePhotos.ps1'
 
 function Fail {
     param([string]$Message)
-    Write-Host ('  [x] ' + $Message) -ForegroundColor Red
-    exit 1
+    throw $Message
 }
 
 # ============================================================
@@ -98,7 +125,7 @@ if (-not $module) {
     Write-Host ''
     Write-Host '      也可以直接运行脚本，不需要编译：' -ForegroundColor Gray
     Write-Host '        powershell -NoProfile -ExecutionPolicy Bypass -File .\Flatten-iPhonePhotos.ps1' -ForegroundColor Cyan
-    exit 1
+    Wait-Exit; return
 }
 
 Import-Module ps2exe -ErrorAction Stop
@@ -127,7 +154,7 @@ if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
     Write-Host '      If it is missing, restore it from git, or point elsewhere:' -ForegroundColor Gray
     Write-Host '        .\build.ps1 -IconPath C:\path\to\your.ico' -ForegroundColor Cyan
     Write-Host ''
-    exit 1
+    Wait-Exit; return
 }
 $iconFull = (Resolve-Path -LiteralPath $IconPath).Path
 
@@ -216,4 +243,4 @@ if ($missing.Count -eq 0) {
 }
 Write-Host '       Double-click it to start the wizard.' -ForegroundColor DarkGray
 Write-Host '       双击即可启动向导。' -ForegroundColor DarkGray
-exit 0
+Wait-Exit

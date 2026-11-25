@@ -131,7 +131,9 @@
     License : MIT
     Repo    : https://github.com/neverno/iphone-to-android-photos
     Requires: Windows PowerShell 5.1+ or PowerShell 7+
-    Optional: ExifTool (https://exiftool.org) placed next to this script or on PATH
+    Optional: ExifTool (https://exiftool.org) — looked up on PATH, then next to
+    this script, then in .\tools\, then in .\_tools\
+    See tools\README.md for the download link and the required folder layout.
 
     Sorting note / 排序说明:
     Android galleries sort by the EXIF DateTimeOriginal inside the file, not by the
@@ -169,6 +171,34 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+# --- Exit handling / 退出处理 --------------------------------------------
+# Same shape as Clean-HyperVOrphans.ps1, on purpose: the pause is just the
+# pause. No guessing whether the host is interactive, no exit codes, every exit
+# point calls Wait-Exit and returns.
+# 与 Clean-HyperVOrphans.ps1 保持一致：暂停就是暂停。不去猜宿主是否交互，
+# 也不用退出码，每个退出点都是 Wait-Exit 然后 return。
+function Wait-Exit {
+    param([string]$Message = '')
+    if (-not $Message) { $Message = '按任意键退出... / Press any key to exit...' }
+    Write-Host "`n  $Message" -ForegroundColor Yellow
+    try {
+        $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+    } catch {
+        $null = Read-Host
+    }
+}
+
+# 没有这段，未捕获的异常会就地杀掉脚本并把窗口关掉，报错根本看不到。
+# 用 break 而不是 exit：trap 是语句级结构，break 才是从里面停止执行的方式。
+trap {
+    Write-Host ''
+    Write-Host ('  脚本出错 / Script error: ' + $_) -ForegroundColor Red
+    Wait-Exit
+    break
+}
+
+
 
 # ============================================================
 #  Runtime flags / 运行时开关
@@ -357,14 +387,20 @@ function Find-ExifTool {
     $cmd = Get-Command -Name 'exiftool' -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
 
-    # Try the script folder, the current folder, then a couple of common spots.
+    # Same lookup order as Find-Copier in Pull-PhonePhotos.ps1, so both tools can
+    # live in one folder. .\tools\ is the repo-local home; see tools\README.md
+    # for where to download them.
     # The current-folder fallback matters when the script is packed into an exe.
-    # 依次查脚本目录、当前目录、常见位置。打包成 exe 后当前目录兜底很有用。
+    # 与 Pull-PhonePhotos.ps1 的 Find-Copier 使用同一套查找顺序，两个工具可以放在
+    # 同一个目录。.\tools\ 是仓库内的固定位置，下载地址见 tools\README.md。
+    # 打包成 exe 后当前目录兜底很有用。
     $candidates = @(
         (Join-Path -Path $PSScriptRoot -ChildPath 'exiftool.exe'),
         (Join-Path -Path $PSScriptRoot -ChildPath 'exiftool(-k).exe'),
+        (Join-Path -Path $PSScriptRoot -ChildPath 'tools\exiftool.exe'),
+        (Join-Path -Path $PSScriptRoot -ChildPath '_tools\exiftool.exe'),
         (Join-Path -Path (Get-Location).Path -ChildPath 'exiftool.exe'),
-        'C:\Windows\exiftool.exe'
+        (Join-Path -Path (Get-Location).Path -ChildPath 'tools\exiftool.exe')
     )
     foreach ($item in $candidates) {
         if ($item -and (Test-Path -LiteralPath $item -PathType Leaf)) { return $item }
@@ -681,13 +717,13 @@ if (-not $Source) {
     $Source = Read-FolderPath -PromptText (T '  路径' '  Path')
     if (-not $Source) {
         Write-Err (T '已取消。' 'Cancelled.')
-        exit 2
+        Wait-Exit; return
     }
 } else {
     Write-Step (T '[1/3] 源目录' '[1/3] Source')
     if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
         Write-Err (T ('源目录不存在：' + $Source) ('Source folder not found: ' + $Source))
-        exit 2
+        Wait-Exit; return
     }
     $Source = (Resolve-Path -LiteralPath $Source).Path
 }
@@ -725,7 +761,7 @@ if ($layout.Kind -eq 'yearmonth') {
 } else {
     Write-Warn (T '源目录里没有子文件夹，可能选错了层级。' 'No subfolder found, you may have picked the wrong level.')
     if ($wizardMode -and -not $Yes) {
-        if (-not (Confirm-Action -PromptText (T '  仍然继续？[y/N]' '  Continue anyway? [y/N]'))) { exit 0 }
+        if (-not (Confirm-Action -PromptText (T '  仍然继续？[y/N]' '  Continue anyway? [y/N]'))) { Wait-Exit; return }
     }
 }
 
@@ -751,11 +787,11 @@ $srcPrefix = $Source.TrimEnd('\') + '\'
 
 if ($dstPath.StartsWith($srcPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     Write-Err (T '输出目录不能位于源目录内部，否则会自我嵌套。' 'Destination must not be inside Source.')
-    exit 2
+    Wait-Exit; return
 }
 if ($Source.Equals($dstPath, [System.StringComparison]::OrdinalIgnoreCase)) {
     Write-Err (T '输出目录与源目录相同。' 'Destination is the same as Source.')
-    exit 2
+    Wait-Exit; return
 }
 
 Write-Ok (T ('输出目录：' + $dstPath) ('Destination: ' + $dstPath))
@@ -776,7 +812,7 @@ $totalScanned = $allFiles.Count
 if ($totalScanned -eq 0) {
     Write-Warn (T '没有找到任何照片或视频。' 'No photo or video found.')
     Write-Note (T '确认选的是 DCIM 那一层，或者加上 -AllExtensions 参数。' 'Check that you picked the DCIM level, or add -AllExtensions.')
-    exit 0
+    Wait-Exit; return
 }
 
 Write-Ok (T ('找到 ' + $totalScanned + ' 个媒体文件') ($totalScanned.ToString() + ' media file(s) found'))
@@ -967,14 +1003,14 @@ if ($DryRun) {
     }
     Write-Host ''
     Write-Ok (T '预览结束，没有写入任何文件。' 'Dry run finished, nothing written.')
-    exit 0
+    Wait-Exit; return
 }
 
 if ($wizardMode -and -not $Yes) {
     Write-Host ''
     if (-not (Confirm-Action -PromptText (T '  开始传输？[Y/n]' '  Start? [Y/n]'))) {
         Write-Note (T '已取消，未做任何改动。' 'Cancelled, nothing changed.')
-        exit 0
+        Wait-Exit; return
     }
 }
 
@@ -1226,15 +1262,6 @@ if ($shouldOpen -and (Test-Path -LiteralPath $dstPath)) {
     Invoke-Item -LiteralPath $dstPath
 }
 
-# Keep the window open when the script is packed into an exe and launched by
-# double-click, otherwise the result flashes by and vanishes.
-# 打包成 exe 双击运行时，留住窗口，否则结果一闪就没了。
-if ($wizardMode -and $script:Interactive -and -not $Yes) {
-    Write-Host ''
-    Write-Host ('  ' + (T '按回车关闭窗口' 'Press Enter to close')) -ForegroundColor DarkGray
-    $null = Read-Host
-}
-
+# 跑完别直接关窗 / keep the window open when finished.
 Write-Host ''
-if ($failed -gt 0) { exit 1 }
-exit 0
+Wait-Exit

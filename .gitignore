@@ -2,7 +2,12 @@
 *.exe
 *.nupkg
 
-# Optional local tool, users drop their own copy next to the script
+# Companion binaries, downloaded by hand from the links in tools/README.md.
+# The folder is part of the repo; the binaries in it are not.
+# 配套二进制请按 tools/README.md 里的地址自行下载。
+# 目录本身属于仓库，里面的二进制不属于。
+tools/*
+!tools/README.md
 exiftool.exe
 exiftool(-k).exe
 exiftool_files/

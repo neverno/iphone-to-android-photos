@@ -101,9 +101,112 @@ Two details worth knowing:
 
 Two safeguards are built in and cannot be disabled: an existing target file is **never** overwritten, and the output folder may not sit inside the source tree.
 
+### Pulling off the phone
+
+`Pull-PhonePhotos.ps1` reads the folder list off the device first — about half a second, no file contents touched — prints every month it found, then asks which ones to take:
+
+```
+  设备上的年月
+  --------------------------------------------------------------------
+  2015   201507
+  2016   201604  201605  201609  201610  201612
+  2025   202501  202502  202503  202504  202505  202506  202507
+         202508  202509  202510  202511(a,b)  202512
+  --------------------------------------------------------------------
+    共 52 个文件夹，49 个年月
+
+  拉取范围（回车=全部；或输入 202504、202504,202505、2025、202504-202507）:
+```
+
+Accepted forms:
+
+| Input | Meaning |
+|---|---|
+| Enter / `all` | every month found |
+| `202504` | that month only |
+| `202504,202505` | several months |
+| `202504-202507` | a range |
+| `2025` | the whole year |
+
+`(a,b)` marks a month split across two folders on the device. Each selected month becomes one batch, so an interrupted run only costs you the batch in flight — and that one restarts from scratch next time. For unattended use, pass `-Months 202504,202505` to skip the prompt, or `-All` to take everything; a non-interactive run with no arguments also defaults to everything.
+
+Three things about the switches are worth knowing before you script around them:
+
+- **`-Yes` is not just "don't ask".** With no `-Months` / `-OnlyYear` / `-All` alongside it, it means every month on the device — exactly like `-All`. Add `-Months` when you want silence without the full sweep; the script prints which of the two it assumed.
+- **`-StartYear` (default 2010) applies to the normal path too**, not only the year-by-year fallback: months older than it are dropped from the list and never enter the plan.
+- **`-IncludeLegacy` only covers the old `100APPLE` / `101APPLE` DCIM names.** Any other non-`YYYYMM_x` folder sitting next to DCIM (`Downloads`, `PhotoData`, whatever the vendor left there) has to be named explicitly with `-Months`; `-All` alone will not sweep it up.
+
+**Every attempt starts from an empty folder.** If a batch dies mid-transfer, its local folders are wiped and the whole batch is pulled again — even when only the last file was missing. That is the only way the counts mean anything: the copier skips anything whose name already exists, so a half-written file would otherwise be skipped forever and the batch would report a full count sitting on top of a truncated photo. `-KeepPartial` turns the wipe off, if you would rather keep what already arrived and accept that risk.
+
+**A full count is not proof of the right content.** When the copier walks several files in one pass it has been observed pairing one file's name with the next file's bytes: a batch can report 250/250, every file can be the right size, and the folder still holds `.AAE` files full of JPEG, `.HEIC` files full of the XML sidecar, `.JPG` files full of HEIC data. After a batch lands the script reads each file's first bytes and compares them with what the extension promises. Anything that does not match is re-fetched **one file at a time** by name, checked again, and only then swapped in. Whatever still does not match goes into `_异常文件清单_YYYYMMDD.csv` and is called out in the summary instead of being counted as done.
+
+Because "done" is decided by counting, a batch that is complete but wrong would never be looked at again on a normal run. `-Audit` re-checks everything already on disk (honouring `-Months`) and repairs it without pulling whole batches. `-NoVerify` turns off the zero-byte sweep, the content check and the iCloud retry.
+
+**A wrong name is fixed by renaming, not by re-fetching.** iOS does hand out a PNG under a `.JPG` name — an edited screenshot is the usual case (1125×2436, PNG bytes, no JPEG anywhere). Asking the device for that name again returns the same bytes, so re-fetching can never help. When the content is a format whose first bytes pin down exactly one extension (JPEG, PNG, GIF, TIFF), the script renames the file to match and counts it as fixed. Nothing is renamed when the target name already exists — that means the correctly-named copy is already there and the wrong-named one is a duplicate, which is reported instead so you can decide. HEIC/MOV (`ftyp`) and plist sidecars are never renamed by guess: each could be two different things.
+
+**A file whose original never left iCloud cannot be fetched at all.** Some photos sit on the phone as a thumbnail only: the original was uploaded to iCloud and evicted locally. The device still lists the entry, the copier still counts it, and what arrives is 0 bytes — on every attempt, because there is nothing on the phone to hand over. Three settings decide whether this happens at all:
+
+| Where | What | Pick |
+|---|---|---|
+| Settings > Photos > **Transfer to Mac or PC** | the format handed to a PC | **Keep Originals**. On "Automatic" iOS converts HEIC to JPG first, and a failed conversion lands as a 0-byte file |
+| Settings > Photos | iCloud storage policy | **Download and Keep Originals**. On "Optimize iPhone Storage" the originals stay in iCloud and only thumbnails remain on the phone |
+| The cable itself | trust and USB | Tap **Trust** and enter the passcode when asked; keep the phone unlocked (Auto-Lock → Never is easiest); plug into a rear USB port rather than a hub or extension |
+
+The script makes one delete-and-re-pull attempt first. Anything *still* 0 bytes after that is not a transfer problem, so it stops treating it as a failure: the empty shell is deleted (the copier would skip that name forever), the name goes into the state file, and the batch is allowed to finish. That is what ended the loop where a few stuck files wiped and re-downloaded the same month on every run. The summary then reports how many files are waiting on iCloud, writes them to `_iCloud待下载_YYYYMMDD.csv`, and prints the settings above. On the next run, before deciding there is nothing left to do, the script retries exactly those names one process per file — so once the phone has downloaded the originals, one re-run fills them in without pulling a single month again.
+
+#### Which iOS versions this covers
+
+The month folders the picker is built around are a relatively recent thing:
+
+| iOS | DCIM subfolders | What it means here |
+|---|---|---|
+| up to 14.5 | `100APPLE`, `101APPLE`, `102APPLE`… | No date in the name. Needs `-IncludeLegacy`; dates come from EXIF only |
+| 14.6 | `2021_06` / `2021__06` (year, underscores, month) | A short-lived experiment — reverted two releases later |
+| 14.7 – 14.8 | back to `10xAPPLE` | As above |
+| **15.0 and later** (15 / 16 / 17 / 18, the 26 line) | `202504_a`, `202504_b`… | What the month list, `-Months`, `-OnlyYear` and the per-month batches assume |
+
+Two things follow:
+
+- **iOS 14.6 is the odd one out.** It used year + underscores + month with no `_a` letter suffix, so it is *not* recognised as a month folder. Treat that device as legacy: `-IncludeLegacy`, and don't expect a month list.
+- **A phone upgraded across the boundary has both layouts at once.** Old photos stay in the `100APPLE` folder they were written to; new ones go into a month folder. `-All` sweeps only the month folders — add `-IncludeLegacy` to take the old ones in the same run.
+
+These names are generated by what the phone exposes over MTP/WPD, not by the on-device layout — which is why the same library can look completely different (and much shorter) when read over AFC instead.
+
 ### Getting started
 
 Requires Windows PowerShell 5.1 or PowerShell 7. No administrator rights, no Hyper-V, no external dependency — ExifTool is optional.
+
+Both scripts **always** pause with `Press any key to exit`: on success, on a cancellation, and inside the error handler. Double-clicking, right-click → *Run with PowerShell*, and running from a terminal all end the same way — the window stays until you press a key. There is no opt-out switch: pipe input into a wrapper if you need it unattended.
+
+#### Repository layout
+
+```
+Flatten-iPhonePhotos.ps1       flatten a DCIM export into one folder
+Pull-PhonePhotos.ps1           pull photos off a connected iPhone (WPD / MTP)
+tools\README.md                which binaries to download, from where, what to verify
+build.ps1                      package the flattener into a standalone .exe
+assets\                        icon used by build.ps1
+```
+
+#### Companion tools
+
+Neither binary is committed: exiftool is ~36 MB of Perl plus DLLs, and `MediaDeviceCopier.exe` ships on GitHub Releases with its own version cadence. Download them yourself from the official sources and drop them into `tools\`:
+
+| Tool | Download from | Notes |
+|---|---|---|
+| `MediaDeviceCopier.exe` | <https://github.com/drittich/media-device-copier/releases> | v0.8.0 verified. Needs the **.NET 10 desktop runtime** — <https://dotnet.microsoft.com/download/dotnet/10.0> |
+| `exiftool.exe` + `exiftool_files\` | <https://exiftool.org/> | Take the Windows Executable zip, rename `exiftool(-k).exe` to `exiftool.exe`, keep `exiftool_files\` beside it |
+
+```text
+tools\
+├── MediaDeviceCopier.exe
+├── exiftool.exe
+└── exiftool_files\
+```
+
+See [`tools/README.md`](tools/README.md) for checksums, the exact folder layout, and the errors each missing piece produces.
+
+Both scripts search in the same order — `PATH`, the script's own folder, `.\tools\`, `.\_tools\` — so you can keep the binaries outside the checkout if you prefer.
 
 #### Option 1: run the script directly
 
@@ -185,6 +288,9 @@ Interactive keywords stay ASCII in both languages: `Y` / `n` for confirmations, 
 - **Time zone offsets.** iPhone records an offset alongside the capture time. If the gallery shows times shifted by a few hours, that is the offset being reinterpreted — dates stay correct, so sorting is unaffected.
 - **An iPhone has no drive letter.** A plugged-in iPhone shows up as a portable device (WPD/MTP) under `This PC`, not as `E:` or similar. That namespace is served by the shell rather than the file system, so `Apple iPhone\Internal Storage` is not a valid `-Source` — the script will report it as a missing folder. Drag `Internal Storage` out to a local disk first and point the script at that drop, then copy the result to the phone. MTP is also slow: expect minutes per few GB.
 - **MTP resets mtime on the way into the phone.** Copying to the device via USB rewrites the file modification time. EXIF is untouched, so sorting still works; do not bother pre-fixing mtime for the phone.
+- **A DCIM entry occasionally has no name.** iOS sometimes exposes an entry with no name at all. The copier counts it in `Copying N files` and then reports `FAILED (device object has no name)`: it can never be fetched, so the batch looks one short forever and used to be wiped and re-downloaded on every run. The script now recognises such entries, excludes them from the expected count and mentions them once instead of retrying the whole batch.
+- **Originals held only in iCloud must be downloaded by the phone first.** No switch, retry or cable makes a PC pull an original the phone keeps as a thumbnail. The script does detect the case — 0 bytes that survive a re-pull — records the names and retries them next run, but the actual download happens on the phone, in the Photos app, after "Download and Keep Originals" is set. Expect a few dozens of such files on a large library that was never fully downloaded.
+- **The content check is format-level.** It compares a file's first bytes with what the extension promises, so it catches `.AAE` full of JPEG, `.HEIC` full of XML, `.JPG` full of HEIC data. It cannot tell one JPEG from another: the copier's batching bug has also been seen shifting same-format files by one position, and that is invisible without a second export to compare against. If you keep an older export, compare file sizes first — a shifted JPEG carries its neighbour's size, which is a one-minute check over the whole tree.
 - **Only known media extensions are processed by default.** RAW variants outside the built-in list need `-AllExtensions`.
 - **CJK column alignment.** Widths are computed assuming two terminal columns per CJK glyph. Rare fonts render them at a slightly different width, which can shift the number column by one character. Cosmetic only.
 - **No deduplication by default.** `-Dedupe` hashes files, which is slow on tens of thousands of photos. The default only resolves name clashes, never overwrites.
@@ -297,9 +403,112 @@ Export/                        年月：按月份切分
 
 有两道护栏内置且无法关闭：已存在的目标文件**永不覆盖**，输出目录不允许位于源目录内部。
 
+### 从手机拉取
+
+`Pull-PhonePhotos.ps1` 会先读设备上的文件夹清单 —— 约半秒，不碰任何文件内容 —— 把找到的年月全部列出来，再问你要哪些：
+
+```
+  设备上的年月
+  --------------------------------------------------------------------
+  2015   201507
+  2016   201604  201605  201609  201610  201612
+  2025   202501  202502  202503  202504  202505  202506  202507
+         202508  202509  202510  202511(a,b)  202512
+  --------------------------------------------------------------------
+    共 52 个文件夹，49 个年月
+
+  拉取范围（回车=全部；或输入 202504、202504,202505、2025、202504-202507）:
+```
+
+可以这样输入：
+
+| 输入 | 含义 |
+|---|---|
+| 回车 / `all` | 找到的全部月份 |
+| `202504` | 只拉这个月 |
+| `202504,202505` | 多个月 |
+| `202504-202507` | 一个区间 |
+| `2025` | 整年 |
+
+`(a,b)` 表示这个月在设备上分成了两个文件夹。每个选中的月份就是一个批次，所以中途断了只影响正在跑的那一批 —— 而那一批下次会从头重来。无人值守时用 `-Months 202504,202505` 跳过提问，或用 `-All` 全拿；非交互运行且不带参数时同样默认全拿。
+
+写自动化脚本前，有三个开关的语义值得先确认：
+
+- **`-Yes` 不只是「别问我」**。没有同时给 `-Months` / `-OnlyYear` / `-All` 时，它就等于「设备上所有月份」，与 `-All` 完全一样。只想免交互、不要全量，就把 `-Months` 一起写上；脚本会打印它按哪一种理解的。
+- **`-StartYear`（默认 2010）在正常路径同样生效**，不只是按年遍历的兜底分支：比它更早的年月会从列表里剔除，不会进计划。
+- **`-IncludeLegacy` 只覆盖老式的 `100APPLE` / `101APPLE`**。DCIM 旁边其它非 `YYYYMM_x` 的目录（`Downloads`、`PhotoData` 之类厂商留下的东西）必须在 `-Months` 里点名，光给 `-All` 不会把它们卷进来。
+
+**每次尝试都从空目录开始。** 某一批在传输中途断了，它的本地目录会被清空，整批重新拉 —— 哪怕只差最后一张。这是让计数变得可信的唯一办法：复制工具只要看到同名文件就跳过，那个半截文件本来会被永久跳过，于是这一批会顶着一张残图报出满额数字。想保留已经传好的部分、接受这个风险，就加 `-KeepPartial`。
+
+**数量够了不等于内容对了。** 复制工具一次遍历多个文件时，实测会把一个文件的名字配到下一个文件的数据流上：一批可以报 250/250、每个文件大小都正常，目录里却满是「`.AAE` 里装 JPEG」「`.HEIC` 里装 XML 副档」「`.JPG` 里装 HEIC 数据」这种情况。现在每一批落地后，脚本会读每个文件的头几个字节，和扩展名承诺的内容比对；对不上的按名字**一次只重取一个**，重新校验通过才替换回原位。仍然对不上的写进 `_异常文件清单_YYYYMMDD.csv` 并在汇总里点名，不会悄悄算作完成。
+
+「完成」是按数量判的，所以一批「数量对、内容错」的记录在正常运行时永远不会再被看一眼。`-Audit` 就是回头查它的入口：只校验和修复已经落盘的内容（同样受 `-Months` 限制），不整批重拉。`-NoVerify` 会同时关掉 0 字节清理、内容校验和 iCloud 补取。
+
+**名字错了就改名，不要再取一遍。** iOS 确实会把 PNG 挂在 `.JPG` 名下 —— 典型是编辑过的截图（1125×2436，纯 PNG 字节，没有一点 JPEG）。按这个名字再向设备要一次，回来的还是同样的字节，重取永远解决不了。所以当内容的头字节能唯一确定扩展名时（JPEG / PNG / GIF / TIFF），脚本直接把文件名改成对应的扩展名，算作已修复。目标名已经存在时不改名 —— 那说明正名的副本已经在了，带错名的是重复品，改为报出来由人决定。HEIC/MOV（`ftyp`）和 plist 边车**绝不靠猜改名**：这两种都可能对应不止一个扩展名。
+
+**原图没出 iCloud 的文件，电脑这边怎么取都取不到。** 有些照片在手机上只剩缩略图：原图早就传到 iCloud、本地那份被清掉了。设备照样列着这个条目，工具照样把它算进总数，而拿回来的永远是 0 字节 —— 试几次都一样，因为手机上没有东西可交。三个设置决定这事会不会发生：
+
+| 位置 | 作用 | 选什么 |
+|---|---|---|
+| 设置 > 照片 > **传输到 Mac 或 PC** | 交给电脑的格式 | **保留原件**。选「自动」时 iOS 会先把 HEIC 转成 JPG，转换失败就落成 0 字节文件 |
+| 设置 > 照片 | iCloud 存储策略 | **下载并保留原件**。选「优化 iPhone 存储空间」时原图留在云端，手机上只有缩略图 |
+| 数据线 | 信任与接口 | 插上后点**信任**并输入锁屏密码；保持解锁（自动锁定改「永不」最省事）；直插机箱后排 USB 口，别过 hub 或延长线 |
+
+脚本会先「删掉重拉」试一次。重拉之后**仍然是** 0 字节的，就不是传输问题，于是不再把它算成失败：空壳删掉（留着的话工具会按名字永久跳过）、名字记进状态文件、这一批允许判定完成 —— 这就是终止「几个卡住的文件让同一月份反复清空重下」那个死循环的地方。汇总里会报出有多少个文件在等 iCloud、写进 `_iCloud待下载_YYYYMMDD.csv`，并把上面三个设置再打印一遍。下次运行在判定「没事可做」之前，会按名字逐个重试这些文件 —— 所以只要手机把原图下回来了，重跑一次就能补齐，不用重拉任何一个月。
+
+#### 适用的 iOS 版本
+
+脚本赖以分组的年月目录，并不是 iPhone 一直就有的：
+
+| iOS | DCIM 子目录 | 在本仓库里的表现 |
+|---|---|---|
+| 14.5 及更早 | `100APPLE`、`101APPLE`、`102APPLE`… | 名字里没有日期，要加 `-IncludeLegacy`，日期只能靠 EXIF |
+| 14.6 | `2021_06` / `2021__06`（年 + 下划线 + 月） | 只活了两个版本就被收回去了 |
+| 14.7 – 14.8 | 退回 `10xAPPLE` | 同上 |
+| **15.0 及以后**（15 / 16 / 17 / 18，以及 26 系列） | `202504_a`、`202504_b`… | 月份列表、`-Months`、`-OnlyYear`、按月分批全部按这个形态写 |
+
+由此有两点要留意：
+
+- **14.6 是个例外**：它是「年 + 下划线 + 月」，没有 `_a` 这种字母后缀，所以**不会被识别成年月目录**。这种设备按老式目录处理，用 `-IncludeLegacy`，别指望它出现月份列表。
+- **跨版本升级过的手机，两种目录会同时存在**：老照片留在当年写入的 `100APPLE` 里，新照片进年月目录。`-All` 只卷年月目录，要一起拿就再加 `-IncludeLegacy`。
+
+这些名字是手机通过 MTP/WPD 暴露时生成的，不是设备内部的真实目录结构 —— 所以同一批照片换一种协议（比如 AFC）看过去，文件夹数量会完全不同、而且少得多。
+
 ### 快速开始
 
 需要 Windows PowerShell 5.1 或 PowerShell 7。不需要管理员权限，不需要 Hyper-V，没有外部依赖，ExifTool 是可选的。
+
+两个脚本结束时**一定**停在「按任意键退出」：正常跑完、中途取消、出错退出都停。双击运行、右键「使用 PowerShell 运行」、从终端调用，三种方式表现一致，窗口不会自己消失。没有跳过等待的开关，需要无人值守请在外面套一层包装。
+
+#### 仓库结构
+
+```
+Flatten-iPhonePhotos.ps1      把 DCIM 导出目录摊平成一个文件夹
+Pull-PhonePhotos.ps1          从连接的 iPhone 拉取照片（WPD / MTP）
+tools\README.md               两个工具从哪下载、放哪里、怎么校验
+build.ps1                     把摊平脚本打包成独立 exe
+assets\                      build.ps1 使用的图标
+```
+
+#### 配套工具
+
+两个二进制都不进 git：exiftool 是 36 MB 的 Perl 加一堆 DLL，`MediaDeviceCopier.exe` 发布在 GitHub Releases 上、跟随它自己的版本节奏。请从官方地址自行下载，放进 `tools\`：
+
+| 工具 | 下载地址 | 说明 |
+|---|---|---|
+| `MediaDeviceCopier.exe` | <https://github.com/drittich/media-device-copier/releases> | 已验证 v0.8.0。需要 **.NET 10 桌面运行时**：<https://dotnet.microsoft.com/download/dotnet/10.0> |
+| `exiftool.exe` + `exiftool_files\` | <https://exiftool.org/> | 下 Windows Executable 那个 zip，把 `exiftool(-k).exe` 改名为 `exiftool.exe`，`exiftool_files\` 要和它放一起 |
+
+```text
+tools\
+├── MediaDeviceCopier.exe
+├── exiftool.exe
+└── exiftool_files\
+```
+
+校验值、目录结构的完整要求、以及缺了哪一块会报什么错，见 [`tools/README.md`](tools/README.md)。
+
+两个脚本的查找顺序一致 —— `PATH`、脚本所在目录、`.\tools\`、`.\_tools\` —— 所以想把手里的二进制放在检出目录之外也可以。
 
 #### 方式一：直接运行脚本
 
@@ -381,6 +590,9 @@ LICENSE
 - **时区偏移。** iPhone 会在拍摄时间旁记录时区偏移。如果相册里显示的小时数差了几个，那是偏移被重新解释，日期本身是对的，排序不受影响。
 - **iPhone 没有盘符。** 手机插上电脑后是「便携设备」（WPD/MTP），出现在「此电脑」下面，而不是 `E:` 这种盘符。这个命名空间由外壳提供，文件系统看不见，所以 `Apple iPhone\Internal Storage` 不能直接当 `-Source`，脚本只会报「路径不存在」。先在资源管理器里把 `Internal Storage` 整个拖到本地硬盘，脚本指向这份落地副本，处理完再拷进手机。MTP 还慢，几个 GB 就要等好几分钟。
 - **MTP 传输会重置 mtime。** 通过 USB 拷进手机时文件修改时间会被改写。EXIF 没动，排序照样正确，所以不必为传手机而预先修 mtime。
+- **设备上偶尔会有「没有名字」的条目。** iOS 有时会暴露一个完全没有名字的条目。工具把它算进 `Copying N files`，随后报 `FAILED (device object has no name)` —— 它永远拷不出来，于是这一批永远差一个，以前每轮都会清空再整批重下。现在脚本能识别这种条目，把它从应到数量里排除，并只提示一次，不再整批重试。
+- **只存在 iCloud 里的原图，必须由手机先下载。** 任何开关、重试、换线都不能让电脑拉到一个手机只存着缩略图的原始文件。脚本能识别这种情况（删除重拉后仍然 0 字节）、记下名字并在下次运行时重试，但真正的下载动作发生在手机上、在「照片」App 里 —— 前提是上面那个设置已经改成「下载并保留原件」。一个从没完整下载过的库，几十个文件卡在这里是正常的。
+- **内容校验只到「格式」这一层。** 它拿文件头几个字节和扩展名承诺的类型比对，能抓出「`.AAE` 里装 JPEG」「`.HEIC` 里装 XML」「`.JPG` 里装 HEIC 数据」。但它分不出两张 JPEG：实测复制工具的批量 bug 还会把同格式文件整体错位一格，这种错位只有拿另一份导出做参照才看得出来。如果手上有旧的一份，先比文件体积 —— 错位的 JPEG 会带着邻居的体积，全库扫一遍只要一分钟。
 - **默认只处理已知的媒体扩展名。** 列表之外的 RAW 变体需要加 `-AllExtensions`。
 - **中日韩字符的对齐。** 宽度按每个 CJK 字符占两列计算。少数终端字体渲染宽度略有差异，数值列可能偏一格。纯属观感问题。
 - **默认不做内容去重。** `-Dedupe` 要算哈希，几万张照片会很慢。默认只处理重名，且绝不覆盖。
