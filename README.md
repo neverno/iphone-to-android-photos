@@ -88,16 +88,21 @@ Two details worth knowing:
 ### Workflow
 
 ```
-[1/3] Source          Pick the exported folder, layout detected and reported back
+[1/4] Source          Pick the exported folder, layout detected and reported back
                       ("Found 42 year-month folders: 201507_a ... 202611_b")
-[2/3] Destination     Defaults to <source parent>\iPhoneFlat, press Enter to accept
-[3/3] Scan and plan   Filter junk, skip edited copies, resolve name clashes, dedupe
+[2/4] Destination     Defaults to <source parent>\iPhoneFlat, press Enter to accept
+[3/4] Options         Asked one by one, Enter takes the bracketed default:
+                      backfill dates [Y/n] · skip edited [y/N]
+                      dedupe by content [y/N] · move instead of copy [y/N]
+[4/4] Scan and plan   Filter junk, apply the chosen options, resolve name clashes
       Confirm         Card view of what is about to happen
       Transfer        Copy with all three timestamps carried across
       Verify          Optional ExifTool pass, flags files with no capture date
       Backfill        With -FillDate, write folder-name dates into files lacking one
       Report          photo-report.csv, filter HasExif = N to find the problem photos
 ```
+
+The options step exists so a double-click run is equal to a hand-typed one: every switch has a prompt, and the four prompts default to the safe answer. `-FillDate` is only offered when the layout is year-month, because a `100APPLE` name carries no date to backfill from.
 
 Two safeguards are built in and cannot be disabled: an existing target file is **never** overwritten, and the output folder may not sit inside the source tree.
 
@@ -217,7 +222,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Flatten-iPhonePhotos.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Flatten-iPhonePhotos.ps1 -Lang en
 ```
 
-Run it with no arguments and you get the interactive wizard: it asks for the source folder (drag and drop works — quotes and the `& ` prefix are stripped automatically), offers a default destination, shows what it found, and asks before touching anything.
+Run it with no arguments and you get the interactive wizard: it asks for the source folder (drag and drop works — quotes and the `& ` prefix are stripped automatically), offers a default destination, then asks about the four switches one by one — backfill dates, skip edited, dedupe by content, move instead of copy — and only then shows what it found and asks for confirmation. **A double-click run can therefore do everything the command line can; there is no parameter to memorise.**
 
 #### Option 2: compile to an exe (recommended, double-click and go)
 
@@ -390,16 +395,21 @@ Export/                        年月：按月份切分
 ### 工作流程
 
 ```
-[1/3] 源目录       选导出的那一层，脚本会识别布局并报出来
-                   （「检测到年月文件夹 42 个：201507_a … 202611_b」）
-[2/3] 输出目录     默认同级的 iPhoneFlat，回车接受
-[3/3] 扫描与计划   过滤垃圾文件、跳过编辑版、处理重名、去重
-      确认         卡片式展示即将发生什么
-      传输         复制并同步三个时间属性
-      校验         可选的 ExifTool 扫描，标出没有拍摄时间的文件
-      回填         加 -FillDate 时，把文件夹名里的日期写进缺日期的文件
-      报表         photo-report.csv，按 HasExif 筛 N 就是需要手工补时间的图
+[1/4] 源目录         选导出的那一层，脚本会识别布局并报出来
+                     （「检测到年月文件夹 42 个：201507_a … 202611_b」）
+[2/4] 输出目录       默认同级的 iPhoneFlat，回车接受
+[3/4] 选项           逐项询问，回车用方括号里的默认值：
+                     补日期 [Y/n] · 跳过编辑版 [y/N]
+                     内容去重 [y/N] · 移动而非复制 [y/N]
+[4/4] 扫描与计划     过滤垃圾文件、按所选选项处理、处理重名
+      确认           卡片式展示即将发生什么
+      传输           复制并同步三个时间属性
+      校验           可选的 ExifTool 扫描，标出没有拍摄时间的文件
+      回填           加 -FillDate 时，把文件夹名里的日期写进缺日期的文件
+      报表           photo-report.csv，按 HasExif 筛 N 就是需要手工补时间的图
 ```
+
+选项这一步的存在意义是：**双击运行与手敲参数等价**。每个开关都有对应的提问，四个提问的默认值都是安全的那一个。`-FillDate` 只在年月布局下才会问 —— `100APPLE` 这种目录名里没有日期可回填。
 
 有两道护栏内置且无法关闭：已存在的目标文件**永不覆盖**，输出目录不允许位于源目录内部。
 
@@ -519,7 +529,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Flatten-iPhonePhotos.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Flatten-iPhonePhotos.ps1 -Lang en
 ```
 
-不带参数运行会进入交互式向导：先问源目录（支持把文件夹直接拖进窗口，引号和 `& ` 前缀会自动清掉），再给一个默认输出目录，列出扫描到的内容，动手之前先征求确认。
+不带参数运行会进入交互式向导：先问源目录（支持把文件夹直接拖进窗口，引号和 `& ` 前缀会自动清掉），再给一个默认输出目录，然后逐项问四个开关 —— 补日期、跳过编辑版、内容去重、移动而非复制 —— 最后列出扫描到的内容，动手之前先征求确认。**这意味着双击运行和手敲参数能干的事完全一样，不用记参数。**
 
 #### 方式二：编译成 exe（推荐，双击即用）
 

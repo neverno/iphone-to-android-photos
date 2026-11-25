@@ -24,8 +24,11 @@
     folder name, so they land in the right month instead of piling up on the
     transfer day.
 
-    Run it with no arguments to get an interactive wizard. Drag and drop is supported.
-    不带参数运行时进入交互式向导，可以把文件夹直接拖进窗口。
+    Run it with no arguments to get an interactive wizard. Drag and drop is supported,
+    and the wizard asks about every switch below, so a double-click run can do
+    everything a hand-typed command line can.
+    不带参数运行时进入交互式向导，可以把文件夹直接拖进窗口。向导会把下面每个开关都问
+    一遍，所以双击运行能干的事和手敲参数完全一样。
 
     iPhone 导出的目录有两种常见布局，都会把照片摊在几十个子文件夹里：
 
@@ -126,7 +129,7 @@
     截图不会再全挤在迁移当天。
 
 .NOTES
-    Version : 1.3.0
+    Version : 1.4.0
     Author  : neverno
     License : MIT
     Repo    : https://github.com/neverno/iphone-to-android-photos
@@ -359,6 +362,27 @@ function Confirm-Action {
     $answer = $answer.Trim()
     if ($answer -eq '') { return $true }
     return ($answer -match '^(y|yes|是|好)')
+}
+
+# Same idea as Confirm-Action, but the empty answer follows a declared default
+# instead of always meaning yes. The switches this asks about are opt-in, and a
+# blank Enter silently turning them on is how people lose their source folder.
+# 与 Confirm-Action 同样的思路，但空回车按声明的默认值走，而不是一律算「是」。
+# 这里问的开关都是可选项，空回车悄悄打开它们，就是用户弄丢源目录的方式。
+function Read-YesNo {
+    param(
+        [string]$PromptText,
+        [bool]$Default = $false
+    )
+    while ($true) {
+        $answer = Read-Host -Prompt $PromptText
+        if ($null -eq $answer) { return $Default }
+        $answer = $answer.Trim().ToLowerInvariant()
+        if ($answer -eq '') { return $Default }
+        if ($answer -match '^(y|yes|是|好|1)$') { return $true }
+        if ($answer -match '^(n|no|否|不|0)$') { return $false }
+        Write-Warn (T '请输入 y 或 n，直接回车用方括号里的默认值。' 'Answer y or n, or press Enter for the default shown in brackets.')
+    }
 }
 
 # ============================================================
@@ -699,7 +723,7 @@ function Write-CaptureDates {
 # ============================================================
 if ($script:Interactive) { Clear-Host }
 Write-Host ''
-Write-Host '  iPhone Photos Flattener  v1.3.0' -ForegroundColor White
+Write-Host '  iPhone Photos Flattener  v1.4.0' -ForegroundColor White
 Write-Host ('  ' + (T '把 iPhone 的一堆 DCIM 子文件夹，整理成一个干净的目录' 'Merge scattered iPhone DCIM folders into one clean folder')) -ForegroundColor DarkGray
 Write-Rule '='
 
@@ -710,7 +734,7 @@ $wizardMode = $false
 
 if (-not $Source) {
     $wizardMode = $true
-    Write-Step (T '[1/3] 源目录 — iPhone 导出的那个文件夹' '[1/3] Source — the folder exported from iPhone')
+    Write-Step (T '[1/4] 源目录 — iPhone 导出的那个文件夹' '[1/4] Source — the folder exported from iPhone')
     Write-Note (T '把文件夹直接拖进这个窗口，路径会自动填入，也可以手动输入后回车。' 'Drag the folder into this window, or type the path and press Enter.')
     Write-Note (T '要选含有 100APPLE、101APPLE 或 201507_a、201604_a 这类子文件夹的那一层。' 'Pick the level holding subfolders like 100APPLE / 101APPLE or 201507_a / 201604_a.')
     Write-Host ''
@@ -720,7 +744,7 @@ if (-not $Source) {
         Wait-Exit; return
     }
 } else {
-    Write-Step (T '[1/3] 源目录' '[1/3] Source')
+    Write-Step (T '[1/4] 源目录' '[1/4] Source')
     if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
         Write-Err (T ('源目录不存在：' + $Source) ('Source folder not found: ' + $Source))
         Wait-Exit; return
@@ -742,6 +766,8 @@ if ($layout.Kind -eq 'yearmonth') {
     Write-Note (T $zh $en)
     if ($FillDate) {
         Write-Note (T '文件夹名可用来给缺拍摄时间的文件补日期' 'Folder names can supply a date for files without one')
+    } elseif ($wizardMode -and -not $Yes) {
+        Write-Note (T '下一步会问你要不要按文件夹日期补上缺失的拍摄时间' 'Next step asks whether to backfill missing dates from these folder names')
     } else {
         Write-Note (T '加 -FillDate 可以让缺拍摄时间的文件按文件夹名补上日期' 'Add -FillDate to backfill dates from these folder names')
     }
@@ -772,7 +798,7 @@ $defaultDest = Join-Path -Path (Split-Path -Path $Source -Parent) -ChildPath 'iP
 
 if (-not $Destination) {
     if ($wizardMode) {
-        Write-Step (T '[2/3] 输出目录 — 整理后的文件放哪' '[2/3] Destination — where the flat folder goes')
+        Write-Step (T '[2/4] 输出目录 — 整理后的文件放哪' '[2/4] Destination — where the flat folder goes')
         Write-Note (T ('直接回车使用默认：' + $defaultDest) ('Press Enter for default: ' + $defaultDest))
         Write-Host ''
         $Destination = Read-FolderPath -PromptText (T '  路径' '  Path') -DefaultPath $defaultDest
@@ -800,9 +826,51 @@ if ($Move) { $modeText = T '移动（源目录会被清空）' 'Move (source wil
 Write-Note (T ('模式：' + $modeText) ('Mode: ' + $modeText))
 
 # ============================================================
-#  3. Scan and build plan / 扫描并生成计划
+#  3. Options / 选项
 # ============================================================
-Write-Step (T '[3/3] 扫描文件…' '[3/3] Scanning...')
+# These switches are the whole point of the tool, and until now they were
+# reachable only from a command line. Asking here is what makes a double-click
+# run equal to a hand-typed one — the reason the pull script gets driven by
+# menu rather than by arguments.
+# 这几个开关才是本工具的重点，以前只有敲命令行才打得开。在这里问一遍，双击运行才和
+# 手敲参数等价 —— 这也是拉取脚本用菜单而不是参数的理由。
+if ($wizardMode -and -not $Yes) {
+    Write-Step (T '[3/4] 选项 — 直接回车就用方括号里的默认值' '[3/4] Options — press Enter to take the default in brackets')
+    Write-Host ''
+
+    if ($layout.Kind -eq 'yearmonth') {
+        $askFill = T '  缺拍摄时间的文件，按文件夹日期补一个？[Y/n]' '  Give files without a capture date one from their folder? [Y/n]'
+        $FillDate = Read-YesNo -PromptText $askFill -Default $true
+    } else {
+        Write-Note (T '目录名里没有日期，「补日期」这项跳过' 'Folder names carry no date, so the date backfill does not apply')
+    }
+
+    $askEdited = T '  跳过编辑版副本（IMG_E0001，同目录有原图时才跳过）？[y/N]' '  Skip edited copies (IMG_E0001) where the original sits beside them? [y/N]'
+    $SkipEdited = Read-YesNo -PromptText $askEdited -Default $false
+
+    $askDedupe = T '  去掉同名且内容完全相同的重复文件（要算 SHA256，比较慢）？[y/N]' '  Drop files that match in both name and bytes (SHA256, slower)? [y/N]'
+    $Dedupe = Read-YesNo -PromptText $askDedupe -Default $false
+
+    $askMove = T '  移动而不是复制（跑完源目录会被清空）？[y/N]' '  Move instead of copy (the source folder gets emptied)? [y/N]'
+    $Move = Read-YesNo -PromptText $askMove -Default $false
+
+    Write-Host ''
+    $chosen = New-Object 'System.Collections.ArrayList'
+    if ($FillDate) { [void]$chosen.Add((T '补日期' 'fill dates')) }
+    if ($SkipEdited) { [void]$chosen.Add((T '跳过编辑版' 'skip edited')) }
+    if ($Dedupe) { [void]$chosen.Add((T '去重' 'dedupe')) }
+    if ($Move) { [void]$chosen.Add((T '移动' 'move')) }
+    if ($chosen.Count -eq 0) {
+        Write-Ok (T '全部按默认：只复制，不动任何文件的日期。' 'All defaults: plain copy, no file dates touched.')
+    } else {
+        Write-Ok (T ('已选：' + ($chosen -join '、')) ('Chosen: ' + ($chosen -join ', ')))
+    }
+}
+
+# ============================================================
+#  4. Scan and build plan / 扫描并生成计划
+# ============================================================
+Write-Step (T '[4/4] 扫描文件…' '[4/4] Scanning...')
 
 $allFiles = @(Get-ChildItem -LiteralPath $Source -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object { Test-IsMediaFile -File $_ -AllExtensions:$AllExtensions })
@@ -929,11 +997,21 @@ foreach ($file in $allFiles) {
 $planned = $plan.Count
 
 # ============================================================
-#  4. Confirm / 确认
+#  5. Confirm / 确认
 # ============================================================
 $confirmRows = New-Object 'System.Collections.ArrayList'
 [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '媒体文件' 'Media files'); Value = $totalScanned.ToString() })
-[void]$confirmRows.Add([PSCustomObject]@{ Label = (T '计划复制' 'To copy'); Value = $planned.ToString() })
+if ($Move) {
+    [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '计划移动' 'To move'); Value = $planned.ToString() })
+} else {
+    [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '计划复制' 'To copy'); Value = $planned.ToString() })
+}
+if ($SkipEdited) {
+    [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '跳过编辑版' 'Skip edited'); Value = (T '开' 'on') })
+}
+if ($Dedupe) {
+    [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '内容去重' 'Dedupe'); Value = (T '开' 'on') })
+}
 if ($renamed -gt 0) {
     [void]$confirmRows.Add([PSCustomObject]@{ Label = (T '重名加后缀' 'Renamed'); Value = $renamed.ToString() })
 }
@@ -1015,7 +1093,7 @@ if ($wizardMode -and -not $Yes) {
 }
 
 # ============================================================
-#  5. Transfer / 执行传输
+#  6. Transfer / 执行传输
 # ============================================================
 Write-Host ''
 if (-not (Test-Path -LiteralPath $dstPath -PathType Container)) {
@@ -1064,7 +1142,7 @@ if ($script:Interactive) { Write-Host '' }
 $stopwatch.Stop()
 
 # ============================================================
-#  6. Optional EXIF verification and date backfill / EXIF 校验与日期回填
+#  7. Optional EXIF verification and date backfill / EXIF 校验与日期回填
 # ============================================================
 $exifTool = $null
 $captureMap = @{}
@@ -1132,7 +1210,7 @@ if ($FillDate) {
 }
 
 # ============================================================
-#  7. CSV report / CSV 报告
+#  8. CSV report / CSV 报告
 # ============================================================
 $reportPath = $Report
 if (-not $reportPath) { $reportPath = Join-Path -Path $dstPath -ChildPath 'photo-report.csv' }
@@ -1178,7 +1256,7 @@ if (-not $NoExif -and $plan.Count -gt 0) {
 }
 
 # ============================================================
-#  8. Result card / 结果
+#  9. Result card / 结果
 # ============================================================
 $resultRows = New-Object 'System.Collections.ArrayList'
 [void]$resultRows.Add([PSCustomObject]@{ Label = (T '媒体文件' 'Media files'); Value = $totalScanned.ToString() })
@@ -1245,7 +1323,7 @@ if (-not $exifTool -and ((-not $NoExif) -or $FillDate)) {
 }
 
 # ============================================================
-#  9. Next steps / 收尾
+#  10. Next steps / 收尾
 # ============================================================
 Write-Host ''
 Write-Rule
