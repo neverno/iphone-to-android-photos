@@ -388,6 +388,33 @@ function Confirm-Action {
 # ============================================================
 #  Tool discovery / 工具定位
 # ============================================================
+# $PSScriptRoot turns into an EMPTY string once ps2exe packs the script into an
+# exe, and Join-Path then throws "Cannot bind argument to parameter 'Path'
+# because it is an empty string" — one lookup call takes the whole run down.
+# Collect only non-empty bases first: script folder → the exe's own folder → cwd.
+# ps2exe 打包后 $PSScriptRoot 会变成空字符串，Join-Path 随即抛「参数 Path 为空字符串」，
+# 一次查找就能把整个流程带崩。所以先收集「非空」的候选目录：脚本目录 → exe 所在目录 →
+# 当前目录。
+function Get-ToolSearchDirs {
+    $dirs = New-Object 'System.Collections.ArrayList'
+
+    if ($PSScriptRoot) { [void]$dirs.Add($PSScriptRoot) }
+
+    if (-not $PSScriptRoot) {
+        try {
+            $exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+            if ($exe) { [void]$dirs.Add((Split-Path -Parent $exe)) }
+        } catch { }
+    }
+
+    try {
+        $cwd = (Get-Location).Path
+        if ($cwd) { [void]$dirs.Add($cwd) }
+    } catch { }
+
+    return $dirs
+}
+
 function Find-Copier {
     # Same lookup order as Find-ExifTool in Flatten-iPhonePhotos.ps1, so both tools
     # can live in one folder. .\tools\ is the repo-local home; see tools\README.md
@@ -397,13 +424,14 @@ function Find-Copier {
     $onPath = Get-Command 'MediaDeviceCopier.exe' -ErrorAction SilentlyContinue
     if ($onPath) { return $onPath.Source }
 
-    $candidates = @(
-        (Join-Path $PSScriptRoot 'MediaDeviceCopier.exe'),
-        (Join-Path $PSScriptRoot 'tools\MediaDeviceCopier.exe'),
-        (Join-Path $PSScriptRoot '_tools\MediaDeviceCopier.exe')
-    )
-    foreach ($c in $candidates) {
-        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+    $names = @('MediaDeviceCopier.exe', 'tools\MediaDeviceCopier.exe', '_tools\MediaDeviceCopier.exe')
+    foreach ($dir in (Get-ToolSearchDirs)) {
+        if (-not $dir) { continue }
+        $base = $dir.TrimEnd('\')
+        foreach ($name in $names) {
+            $candidate = $base + '\' + $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
     }
     return $null
 }
