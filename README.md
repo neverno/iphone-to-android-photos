@@ -257,7 +257,7 @@ Two consequences follow:
 - **Renaming a duplicate to `IMG_0001_2.HEIC` is completely harmless.** The rename touches a string in the directory entry, not the file contents. The EXIF block is byte-identical, so the photo lands in the right place on the timeline.
 - **The only thing that actually destroys sorting is re-encoding.** WeChat, QQ, and every "compress before sending" tool rewrite the pixels and drop the EXIF block along the way. Those photos lose their date permanently. File names do not matter; the transfer channel does.
 
-The third row also explains something no tool can fix: Android's "creation time" in file details is `date_added` from the media store, recorded when the file first appeared **on that device**. It cannot be backdated, by this tool or any other. It is also not used for sorting, so it does not matter — but it is why the chat apps' photo pickers look wrong; step ③ comes back to this.
+The third row also explains something no tool can fix: Android's "creation time" in file details is `date_added` from the media store, recorded when the file first appeared **on that device**. It cannot be backdated, by this tool or any other — but nothing sorts by it, so it is cosmetic only.
 
 #### Backfilling dates from the file's own time
 
@@ -343,12 +343,9 @@ What you get on the phone:
 - **A correct timeline.** The dates travel inside the files — EXIF for photos, the container header for videos — so the gallery interleaves the whole library by shooting date, whatever order the copy landed in.
 - **Working thumbnails**, including the screenshots that used to come up as "unsupported format or damaged file".
 
-Two things will still look wrong, and neither is something this tool can fix:
+One thing will still look wrong: file details report **created: today**. That is `date_added` from the media store, the moment the file first appeared on this device, and nothing can backdate it — root or not. Sorting does not read it, so the timeline and the album are unaffected.
 
-| Symptom | Why | What to do |
-|---|---|---|
-| WeChat / DingTalk's "send a photo" picker puts the whole batch under today | Those pickers sort by `date_added` — when the file first entered the device's media library. It is stamped by the system on arrival and cannot be backdated without root. | Pick from the album inside the app, or send from the system gallery, whose timeline is correct. |
-| File details say "created: today" | The same field, read by a different app. | Nothing — sorting does not use it. |
+**The chat apps are fine, and it is worth saying so**, because the opposite gets claimed a lot. In testing, after a plain Explorer copy, WeChat's and DingTalk's "send a photo" pickers ordered the library by shooting date exactly like the gallery did. What makes those pickers pile everything under today is a file that *arrives* with its own timestamps already overwritten — which is precisely what an MTP upload tool does when it resets the modification time on write. It looks like an arrival-time sort, but the cause is a lost date, not a different field.
 
 If you add another batch later, run step ② on the new photos and repeat step ③. The flattener never overwrites an existing file, so flattening into the same output folder a second time is safe.
 
@@ -393,7 +390,7 @@ Interactive keywords stay ASCII in both languages: `Y` / `n` for confirmations, 
 
 ### Known limitations
 
-- **`date_added` cannot be preserved.** Android records it when the file lands on the device. Nothing can backdate it, and nothing needs to — sorting does not use it. It is, however, what chat apps sort their pickers by; see step ③.
+- **`date_added` cannot be preserved.** Android records it when the file lands on the device. Nothing can backdate it, and nothing needs to — it only shows up as "created" in file details, and no gallery or picker sorts by it.
 - **Photos without EXIF depend on their file time.** Screenshots, chat images and app-cache images carry no capture time at all, so they cluster on the transfer date. Their file modification time, however, still holds the moment they were taken or saved, and `-FillDate` writes it in to the second. This works on any layout. The only files left without a date are those whose mtime is itself broken and whose folder carries no month — for those the CSV report (`-WithReport`, filter `HasExif = N`) is all you get, and assigning dates is a manual decision.
 - **Live Photos lose their motion.** Xiaomi's "dynamic photo" is a different format. The paired `.MOV` arrives as a separate video and shows up as a duplicate in the gallery. Use `-SkipEdited`-style filtering or delete the `.MOV` files by hand if that bothers you.
 - **HEIC is passed through untouched — except screenshots.** Xiaomi and HyperOS read HEIC natively, but only the `Main Still Picture` profile. iPhone screenshots use `Format Range Extensions`, which the phone's decoder rejects, so exactly those are converted to JPEG (that is what `magick.exe` is for) and the rest are left alone. `-NoHeicConvert` turns that off; `-JpegQuality` sets the quality. Do not pre-convert the camera photos yourself: re-encoding them triples their size, and if you do convert anything by hand, carry the metadata over with `exiftool -tagsfromfile` or the dates go with it.
@@ -674,7 +671,7 @@ Export/                        年月：按月份切分
 - **把重名文件改成 `IMG_0001_2.HEIC` 完全无害。** 重命名动的是目录项里的一串字符，不碰文件内容。EXIF 段字节级不变，照片在时间轴上仍然落在正确的位置。
 - **真正毁掉排序的只有重新编码。** 微信、QQ、各类「发送前压缩」工具会重写像素并顺手丢掉 EXIF 段，这些照片的日期会永久消失。所以关键在传输通道，不在文件名。
 
-表格第三行还解释了一件任何工具都做不到的事：安卓文件详情里的「创建时间」是媒体库的 `date_added`，记录的是文件**第一次出现在这台设备上**的时刻。它不能往回改，本工具不行，别的工具也不行。它也不参与排序，所以不必纠结 —— 但微信、钉钉选图界面排得乱七八糟，正是因为它们读的是这个字段，第 ③ 步会再提一次。
+表格第三行还解释了一件任何工具都做不到的事：安卓文件详情里的「创建时间」是媒体库的 `date_added`，记录的是文件**第一次出现在这台设备上**的时刻。它不能往回改，本工具不行，别的工具也不行 —— 但没有任何相册或选图界面拿它排序，所以它只是个显示项。
 
 #### 按文件自己的时间回填日期
 
@@ -760,12 +757,9 @@ Export/                        年月：按月份切分
 - **正确的时间轴。** 日期跟着文件走 —— 照片在 EXIF 里，视频在容器头里 —— 所以相册按拍摄时间把整个库穿插排列，跟拷贝的先后顺序无关。
 - **能正常显示的缩略图**，包括那些以前点开会报「格式不支持或文件已损坏」的截图。
 
-还有两处仍然会看着不对，而且都不是本工具能解决的：
+还有一处会看着不对：文件详情里「创建时间」显示今天。那是媒体库的 `date_added`，即文件第一次出现在这台设备上的时刻，非 root 改不了。它不参与排序，所以相册的时间轴不受影响。
 
-| 现象 | 原因 | 怎么办 |
-|---|---|---|
-| 微信 / 钉钉的「发送图片」界面，整批都堆在今天 | 它们按 `date_added` 排序，也就是文件第一次进入设备媒体库的时刻。这个值由系统在文件落地时写入，非 root 改不了 | 在 App 里从「相册」那一栏选，或者直接从系统相册发送 —— 系统相册的时间轴是对的 |
-| 文件详情里「创建时间」显示今天 | 同一个字段，换了个 App 读 | 不用管，它不参与排序 |
+**微信、钉钉的选图界面是正常的，这点值得专门说一句**，因为常有相反的说法。实测就是资源管理器这样整文件夹拷进去之后，微信和钉钉的「发送图片」界面跟系统相册一样按拍摄日期排。会让它们堆在今天的是**文件落地时自带的时间就已经被改写** —— 这恰好是某些 MTP 上传工具干的事，它在写入的同时把修改时间重置成当前时刻。看起来像「按入库时间排序」，实际原因是日期丢了，不是换了字段。
 
 以后再补一批照片，对新照片重跑第 ② 步、再重复第 ③ 步即可。摊平脚本永不覆盖已存在的文件，所以往同一个输出目录再摊一次是安全的。
 
@@ -810,7 +804,7 @@ LICENSE
 
 ### 已知限制
 
-- **`date_added` 无法保留。** 安卓在文件落到设备上的那一刻记录它，任何工具都改不了，也不需要改，因为排序不看它。但微信、钉钉的选图界面按它排序 —— 见第 ③ 步。
+- **`date_added` 无法保留。** 安卓在文件落到设备上的那一刻记录它，任何工具都改不了，也不需要改：它只体现在文件详情的「创建时间」上，没有相册或选图界面拿它排序。
 - **没有 EXIF 的照片靠文件自己的时间来补。** 截图、聊天图片、App 缓存图片压根没有拍摄时间，它们会在相册里堆在传输当天。但它们的文件修改时间仍然保留着当初拍下或存下的那一刻，`-FillDate` 会把这个时间精确到秒地写进去，任何布局都适用。只有「修改时间本身坏了、文件夹名也没有月份」这种情况才真的补不上，那部分只能加 `-WithReport` 生成 CSV 报表（`HasExif = N`）手工处理。
 - **实况照片（Live Photo）会丢掉动效。** 小米的「动态照片」是另一套格式。配对的 `.MOV` 会作为独立视频出现，在相册里看起来像重复项，嫌乱可以手工删掉。
 - **HEIC 默认原样通过 —— 截图是例外。** 小米 / HyperOS 原生支持 HEIC，但只支持 `Main Still Picture` 这一档。iPhone 截图用的是 `Format Range Extensions`，手机解码器认不了，所以只把这一批转成 JPEG（`magick.exe` 就是干这个的），其余一个都不动。`-NoHeicConvert` 关掉转换，`-JpegQuality` 改质量。相机照片不要自己提前转 JPG：重新编码会让体积涨两三倍；真要手工转，记得用 `exiftool -tagsfromfile` 把元数据带过去，否则日期跟着一起丢。
