@@ -253,8 +253,6 @@ Nothing here needs a script: the dates are inside the files, the names are resol
 
 You get one album, a correct timeline interleaved by shooting date, and working thumbnails. File details will still report **created: today** — that is the media store's `date_added`, which nothing can backdate and nothing sorts by.
 
-**The chat apps are fine**, contrary to what gets claimed. Tested after a plain Explorer copy, WeChat's and DingTalk's "send a photo" pickers ordered the library by shooting date exactly like the gallery. What piles them under today is a file that *arrives* with its timestamps already overwritten — which is what an MTP upload tool does when it resets mtime on write.
-
 Adding a batch later: run ② on the new photos, repeat ③. The flattener never overwrites, so flattening into the same folder twice is safe.
 
 ### Repository layout
@@ -564,8 +562,6 @@ Export/                    年月：按月份切分
 这一步已经没什么值得写成脚本：日期在文件里，重名解决了，垃圾筛掉了。MTP 写入很慢 —— 几个 GB 要几分钟，而且文件夹复制没有像样的进度条；看着像卡在最后不动，它其实还在写，别拔线。
 
 手机上会得到一个相册、按拍摄时间穿插的正确时间轴、以及能正常显示的缩略图。文件详情里的「创建时间」还是「今天」—— 那是媒体库的 `date_added`，谁也改不回去，但没有任何相册或选图界面拿它排序。
-
-**微信、钉钉的选图界面是正常的**，与常见的说法相反。实测用资源管理器这样整文件夹拷进去之后，它们的「发送图片」界面跟系统相册一样按拍摄日期排。会让它们堆在今天的是**文件落地时自带时间就已经被改写** —— 这恰好是某些 MTP 上传工具干的事。
 
 以后再补一批照片：对新照片重跑 ②，再重复 ③。摊平脚本永不覆盖，往同一个目录再摊一次是安全的。
 
